@@ -60,7 +60,10 @@ class ScreenView extends View {
         int vw = getWidth(), vh = getHeight();
         int bw = bitmap.getWidth(), bh = bitmap.getHeight();
         if (vw == 0 || vh == 0) return;
-        scale = Math.min((float) vw / bw, (float) vh / bh) * ZOOM;
+        /* Zoom only when the screen is wider than tall. In portrait the whole
+         * 640x480 desktop must stay visible, so fit it without cropping. */
+        float fit = Math.min((float) vw / bw, (float) vh / bh);
+        scale = vw > vh ? fit * ZOOM : fit;
         int dw = Math.round(bw * scale);
         int dh = Math.round(bh * scale);
         offX = (vw - dw) / 2f;

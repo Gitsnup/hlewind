@@ -21,7 +21,7 @@
             android:name=".EmulatorActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|uiMode"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="fullSensor" />
     </application>
 
 </manifest>
