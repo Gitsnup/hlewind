@@ -1,0 +1,105 @@
+package org.hlewind;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.view.MotionEvent;
+import android.view.View;
+
+/** Shows the emulator's 640x480 frame, scaled to fit and letterboxed. */
+class ScreenView extends View {
+
+    interface TouchListener {
+        void onTouch(int x, int y, int buttons);
+    }
+
+    private static final int W = 640;
+    private static final int H = 480;
+
+    private Bitmap bitmap;
+    private int[] frame = new int[W * H];
+    private final Paint paint = new Paint();
+    private final Rect src = new Rect(0, 0, W, H);
+    private final Rect dst = new Rect();
+    private float scale = 1f;
+    private float offX, offY;
+    private TouchListener listener;
+
+    ScreenView(Context ctx) {
+        super(ctx);
+        bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        paint.setFilterBitmap(false);
+        paint.setDither(false);
+    }
+
+    void setTouchListener(TouchListener l) {
+        this.listener = l;
+    }
+
+    /** Called on the UI thread with a frame copied from the core. */
+    void setFrame(int[] pixels, int w, int h) {
+        if (w != W || h != H) {
+            if (w <= 0 || h <= 0) return;
+            if (bitmap.getWidth() != w || bitmap.getHeight() != h) {
+                bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                frame = new int[w * h];
+                src.set(0, 0, w, h);
+                requestLayout();
+            }
+        }
+        System.arraycopy(pixels, 0, frame, 0, Math.min(pixels.length, frame.length));
+        bitmap.setPixels(frame, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
+        invalidate();
+    }
+
+    private void computeLayout() {
+        int vw = getWidth(), vh = getHeight();
+        int bw = bitmap.getWidth(), bh = bitmap.getHeight();
+        if (vw == 0 || vh == 0) return;
+        scale = Math.min((float) vw / bw, (float) vh / bh);
+        int dw = Math.round(bw * scale);
+        int dh = Math.round(bh * scale);
+        offX = (vw - dw) / 2f;
+        offY = (vh - dh) / 2f;
+        dst.set(Math.round(offX), Math.round(offY), Math.round(offX) + dw, Math.round(offY) + dh);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        canvas.drawColor(0xFF000000);
+        computeLayout();
+        canvas.drawBitmap(bitmap, src, dst, paint);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (listener == null) return false;
+        computeLayout();
+        if (scale <= 0f) return false;
+        float x = (e.getX() - offX) / scale;
+        float y = (e.getY() - offY) / scale;
+        int px = (int) Math.floor(x);
+        int py = (int) Math.floor(y);
+        if (px < 0) px = 0;
+        if (py < 0) py = 0;
+        if (px >= bitmap.getWidth()) px = bitmap.getWidth() - 1;
+        if (py >= bitmap.getHeight()) py = bitmap.getHeight() - 1;
+
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                listener.onTouch(px, py, 1);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                listener.onTouch(px, py, 1);
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                listener.onTouch(px, py, 0);
+                return true;
+            default:
+                return true;
+        }
+    }
+}
