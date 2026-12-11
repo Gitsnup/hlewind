@@ -500,8 +500,10 @@ static int api_DispatchMessage(Hlew *h, uint16_t *args) {
 static int api_RegisterClass(Hlew *h, uint16_t *args) {
     uint16_t seg = PSEG(0), off = OFF(0);
     uint16_t proc_off, proc_seg, brush;
-    char name[32];
+    uint16_t mo, ms;
+    char name[32], menu_name[32];
     uint32_t bg = 0xFFFFFFu;
+    int menu_id = 0;
     proc_off = mem_r16(h, seg, (uint16_t)(off + 2));
     proc_seg = mem_r16(h, seg, (uint16_t)(off + 4));
     brush = mem_r16(h, seg, (uint16_t)(off + 16));
@@ -509,8 +511,16 @@ static int api_RegisterClass(Hlew *h, uint16_t *args) {
     else if (brush >= 0x2000) bg = h->brush_color[brush & 0x0F];
     mem_cstr(h, mem_r16(h, seg, (uint16_t)(off + 24)),
              mem_r16(h, seg, (uint16_t)(off + 22)), name, sizeof(name));
-    win16_log(h, "RegisterClass '%s' proc=%04x:%04x brush=%04x", name, proc_seg, proc_off, brush);
-    ui_register_class(h, name, proc_seg, proc_off, bg);
+    /* WNDCLASS.lpszMenuName: a pointer, or a resource id when the segment 0.
+     * 0xFFFF means "no menu". */
+    menu_name[0] = 0;
+    ms = mem_r16(h, seg, (uint16_t)(off + 20));
+    mo = mem_r16(h, seg, (uint16_t)(off + 18));
+    if (ms == 0 && mo != 0 && mo != 0xFFFF) menu_id = (int)mo;
+    else if (ms != 0 && mo != 0xFFFF) mem_cstr(h, ms, mo, menu_name, sizeof(menu_name));
+    win16_log(h, "RegisterClass '%s' proc=%04x:%04x brush=%04x menu='%s' id=%d", name,
+              proc_seg, proc_off, brush, menu_name, menu_id);
+    ui_register_class(h, name, proc_seg, proc_off, bg, menu_name, menu_id);
     RETW(0xC001);
     return 1;
 }
@@ -525,6 +535,14 @@ static int api_CreateWindow(Hlew *h, uint16_t *args) {
         if (wy == -32768) { wy = (HLEW_SCREEN_H - wcy) / 2; if (wy < 0) wy = 0; }
         hwnd = ui_create_window(h, (uint16_t)args[10], cls, title, wx, wy, wcx, wcy,
                                 DW(4), (uint16_t)args[11]);
+    }
+    /* Attach a menu bar: the one CreateWindow was given, or the one the class
+     * names. Programs that pass LoadMenu's handle get it here. */
+    if (hwnd) {
+        Hwnd *w = ui_find(h, hwnd);
+        uint16_t mh = (uint16_t)args[11];
+        if (w && !mh) mh = ui_class_menu(h, cls);
+        if (w && mh) ui_set_window_menu(h, w, mh);
     }
     win16_log(h, "CreateWindow cls='%s' title='%s' style=%04lx rect=%d,%d,%d,%d menu=%04x -> hwnd %04x",
               cls, title, (unsigned long)DW(4), SP(6), SP(7), W(8), W(9), (uint16_t)args[11], hwnd);
@@ -686,17 +704,36 @@ static int api_DefWindowProc(Hlew *h, uint16_t *args) {
     default: RETW(0); return 1;
     }
 }
+/* A popup that waits for one tap. Returns 0 while the box is up, so the
+ * caller can retry the API, and 1 once the tap is released. */
+static int popup_wait(Hlew *h) {
+    if (h->mouse_btn & 1) {
+        h->mbox_armed = 1;
+        h->state = 0;
+        return 0;
+    }
+    if (!h->mbox_armed) {
+        h->state = 0;
+        return 0;
+    }
+    h->mbox_active = 0;
+    h->mbox_armed = 0;
+    ui_close_message(h);
+    return 1;
+}
+
 static int api_MessageBox(Hlew *h, uint16_t *args) {
     char text[512], caption[128];
     mem_cstr(h, PSEG(1), OFF(1), text, sizeof(text));
     mem_cstr(h, PSEG(3), OFF(3), caption, sizeof(caption));
     if (!h->mbox_active) {
+        win16_log(h, "MessageBox text='%s' caption='%s'", text, caption);
         ui_show_message(h, text, caption[0] ? caption : "HLEWind");
-        return 0;   /* wait for the click, then return */
+        h->mbox_armed = 0;
+        h->state = 0;
+        return 0;   /* wait for the tap, then return */
     }
-    if (!(h->mouse_btn & 1)) return 0;
-    h->mbox_active = 0;
-    ui_close_message(h);
+    if (!popup_wait(h)) return 0;
     RETW(1);
     return 1;
 }
@@ -759,9 +796,51 @@ static int api_GetSystemMetrics(Hlew *h, uint16_t *args) {
 }
 static int api_LoadCursor(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0x7001); return 1; }
 static int api_LoadIcon(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0x7002); return 1; }
+
+/* A string table holds 16 strings. Standard blocks use a word length per
+ * string; some old resource compilers wrote one byte per length after a two
+ * byte header, so try the standard form first and fall back to that one. */
 static int api_LoadString(Hlew *h, uint16_t *args) {
-    mem_w8(h, PSEG(2), OFF(2), 0);
-    RETW(0);
+    int id = W(1);
+    int cap = W(4);
+    int block = id / 16 + 1, idx = id % 16;
+    const uint8_t *r;
+    int len = 0, i, p, n = 0;
+    char buf[512];
+
+    if (cap <= 0) { RETW(0); return 1; }
+    r = ne_resource(h, 6, block, NULL, &len);
+    buf[0] = 0;
+    if (r) {
+        int bad = 0;
+        p = 0;
+        for (i = 0; i < 16; i++) {
+            int ln;
+            if (p + 2 > len) { bad = 1; break; }
+            ln = r[p] | (r[p + 1] << 8);
+            p += 2;
+            if (p + ln > len) { bad = 1; break; }
+            if (i == idx) { n = ln; memcpy(buf, r + p, (size_t)ln); }
+            p += ln;
+        }
+        if (bad || p != len) {
+            /* Old form: a byte length per string, 16 strings, no header. */
+            p = 0;
+            n = 0;
+            for (i = 0; i < 16 && p < len; i++) {
+                int ln = r[p++];
+                if (p + ln > len) break;
+                if (i == idx) { n = ln; memcpy(buf, r + p, (size_t)ln); }
+                p += ln;
+            }
+        }
+    }
+    if (n > cap - 1) n = cap - 1;
+    if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+    if (n < 0) n = 0;
+    buf[n] = 0;
+    mem_copyin(h, PSEG(2), OFF(2), buf, (size_t)(n + 1));
+    RETW(n);
     return 1;
 }
 static int api_LoadAccelerators(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
@@ -774,14 +853,94 @@ static int api_GetMenu(Hlew *h, uint16_t *args) {
     RETW(w ? w->menu : 0);
     return 1;
 }
+static int api_LoadMenu(Hlew *h, uint16_t *args) {
+    uint16_t handle;
+    if (PSEG(1) == 0) {
+        handle = ui_load_menu(h, (int)OFF(1), NULL);
+    } else {
+        char nm[32];
+        mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
+        win16_log(h, "LoadMenu '%s'", nm);
+        handle = ui_load_menu(h, 0, nm);
+    }
+    win16_log(h, "LoadMenu -> %04x", handle);
+    RETW(handle);
+    return 1;
+}
+static int api_SetMenu(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) ui_set_window_menu(h, w, (uint16_t)args[1]);
+    RETW(1);
+    return 1;
+}
+static int api_DrawMenuBar(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
 static int api_CheckMenuItem(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
 static int api_EnableMenuItem(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
 static int api_WinHelp(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+/* Dialog templates in this format start with the style, then the control
+ * count, the rectangle in dialog units and three zero terminated strings:
+ * menu, class and caption. The items that follow vary between resource
+ * compilers, so the box is shown as a text popup built from the printable
+ * strings of the template instead of a half-drawn window. */
+static int dialog_str(const uint8_t *r, int len, int p, char *out, int cap) {
+    int i = 0;
+    while (p < len && r[p]) {
+        if (out && i < cap - 1) out[i++] = (char)r[p];
+        p++;
+    }
+    if (out) out[i] = 0;
+    return p + 1;
+}
+
+static void dialog_text(const uint8_t *r, int len, char *title, int tcap,
+                        char *body, int bcap) {
+    int p = 5;                  /* style dword, control count byte */
+    int b = 0;
+    p += 8;                     /* x, y, cx, cy */
+    p = dialog_str(r, len, p, NULL, 0);     /* menu */
+    p = dialog_str(r, len, p, NULL, 0);     /* class */
+    p = dialog_str(r, len, p, title, tcap);
+    while (p < len) {
+        int start, end, k, m;
+        while (p < len && (r[p] < 32 || r[p] > 126)) p++;
+        start = p;
+        while (p < len && r[p] >= 32 && r[p] <= 126) p++;
+        end = p;
+        m = end - start;
+        if (m < 3) continue;
+        if (b + m + 2 >= bcap) break;
+        for (k = 0; k < m; k++) body[b++] = (char)r[start + k];
+        body[b++] = '\n';
+    }
+    if (b) body[b - 1] = 0;
+    else snprintf(body, (size_t)bcap, "%s", "");
+}
+
 static int api_DialogBox(Hlew *h, uint16_t *args) {
-    int r = ui_dialog_run(h, (uint16_t)args[0], PSEG(1), OFF(1), (uint16_t)args[3],
-                          PSEG(4), OFF(4));
-    if (r == -1) return 0;
-    RETW((uint16_t)r);
+    static char body[400];
+    const uint8_t *r;
+    int len = 0;
+    char title[64];
+
+    if (!h->mbox_active) {
+        if (PSEG(1) == 0) {
+            r = ne_resource(h, 5, (int)OFF(1), NULL, &len);
+        } else {
+            char nm[32];
+            mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
+            r = ne_resource(h, 5, 0, nm, &len);
+        }
+        title[0] = 0;
+        if (r) dialog_text(r, len, title, sizeof(title), body, sizeof(body));
+        if (!title[0]) snprintf(title, sizeof(title), "%s", "Dialog");
+        if (!body[0]) snprintf(body, sizeof(body), "%s", "This program opens a dialog.");
+        ui_show_message(h, body, title);
+        h->mbox_armed = 0;
+        h->state = 0;
+        return 0;
+    }
+    if (!popup_wait(h)) return 0;
+    RETW(1);
     return 1;
 }
 static int api_EndDialog(Hlew *h, uint16_t *args) {
@@ -884,6 +1043,9 @@ static const WinApi win16_api[] = {
     {"SetCursorPos", 4, api_SetCursorPos},
     {"ShowCursor", 2, api_ShowCursor},
     {"GetMenu", 2, api_GetMenu},
+    {"LoadMenu", 6, api_LoadMenu},
+    {"SetMenu", 4, api_SetMenu},
+    {"DrawMenuBar", 2, api_DrawMenuBar},
     {"CheckMenuItem", 6, api_CheckMenuItem},
     {"EnableMenuItem", 6, api_EnableMenuItem},
     {"WinHelp", 12, api_WinHelp},
