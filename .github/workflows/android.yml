@@ -1,0 +1,51 @@
+name: Android
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - "core/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "core/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK and NDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.2"
+
+      - name: Build
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Check that the real core was linked
+        run: |
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "libhlew.so"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HLEWind-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

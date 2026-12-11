@@ -1,0 +1,47 @@
+name: Core
+
+on:
+  push:
+    paths:
+      - "core/**"
+      - "tools/**"
+      - ".github/workflows/core.yml"
+  pull_request:
+    paths:
+      - "core/**"
+      - "tools/**"
+      - ".github/workflows/core.yml"
+
+jobs:
+  build:
+    name: Build and smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the desktop runner
+        run: >-
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -I core
+          -o hostrun tools/hostrun.c core/*.c
+
+      - name: Smoke test
+        run: |
+          set -e
+          # No arguments: the runner prints its usage line and fails.
+          if ./hostrun; then
+            echo "hostrun must fail without arguments"
+            exit 1
+          fi
+          # Not a Windows module: the loader must reject it.
+          : > empty.exe
+          if ./hostrun empty.exe out.png; then
+            echo "hostrun must fail on a bad image"
+            exit 1
+          fi
+          echo "smoke test passed"
+
+      - name: Upload the runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: hostrun
+          path: hostrun
