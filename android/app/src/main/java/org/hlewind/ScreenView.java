@@ -17,6 +17,8 @@ class ScreenView extends View {
 
     private static final int W = 640;
     private static final int H = 480;
+    /* A bit larger than "fit" so the desktop reads well on a phone screen. */
+    private static final float ZOOM = 1.15f;
 
     private Bitmap bitmap;
     private int[] frame = new int[W * H];
@@ -58,11 +60,12 @@ class ScreenView extends View {
         int vw = getWidth(), vh = getHeight();
         int bw = bitmap.getWidth(), bh = bitmap.getHeight();
         if (vw == 0 || vh == 0) return;
-        scale = Math.min((float) vw / bw, (float) vh / bh);
+        scale = Math.min((float) vw / bw, (float) vh / bh) * ZOOM;
         int dw = Math.round(bw * scale);
         int dh = Math.round(bh * scale);
         offX = (vw - dw) / 2f;
-        offY = (vh - dh) / 2f;
+        /* Keep the top of the desktop in view when the zoom crops. */
+        offY = dh > vh ? 0f : (vh - dh) / 2f;
         dst.set(Math.round(offX), Math.round(offY), Math.round(offX) + dw, Math.round(offY) + dh);
     }
 

@@ -1,162 +1,279 @@
 package org.hlewind;
 
 import android.app.Activity;
-import android.graphics.Color;
-import android.graphics.Typeface;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
-import android.widget.FrameLayout;
+import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.File;
+import java.util.List;
+import java.util.Locale;
 
-/** Runs one Windows program on the HLEWind core and shows its screen. */
+/** Launcher: import Windows 3.1 programs and start one. */
 public class MainActivity extends Activity {
 
-    private static final String ASSET = "reversi.exe";
-    private static final int STEP_BUDGET = 2_000_000;
+    private static final int REQ_EXE = 1;
+    private static final int REQ_ZIP = 2;
 
-    private final Object lock = new Object();
-    private long core;
-    private volatile boolean running;
-    private Thread thread;
-    private ScreenView view;
-    private TextView status;
+    private LinearLayout list;
+    private TextView empty;
+    private int pad;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        pad = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14,
+                getResources().getDisplayMetrics()));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF15181C);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10, getResources().getDisplayMetrics()));
-        bar.setPadding(pad, pad / 2, pad, pad / 2);
-        bar.setBackgroundColor(0xFF101216);
-
         TextView title = new TextView(this);
         title.setText("HLEWind");
-        title.setTextColor(0xFFE8E8E8);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(15);
-        bar.addView(title, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        title.setTextColor(0xFFF2F2F2);
+        title.setTextSize(26);
+        title.setPadding(pad, pad, pad, 0);
+        root.addView(title);
 
-        status = new TextView(this);
-        status.setTextColor(0xFF8FB4D9);
-        status.setTextSize(12);
-        status.setPadding(pad, 0, 0, 0);
-        status.setText("loading " + ASSET + "...");
-        bar.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView intro = new TextView(this);
+        intro.setText("Windows 3.1 programs. Import a single .EXE, or a .ZIP and pick which program to run.");
+        intro.setTextColor(0xFF9FB3C8);
+        intro.setTextSize(15);
+        intro.setPadding(pad, pad / 3, pad, pad);
+        root.addView(intro);
 
-        root.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(pad, 0, pad, pad);
 
-        view = new ScreenView(this);
-        view.setTouchListener((x, y, buttons) -> {
-            synchronized (lock) {
-                if (core != 0 && running) Native.mouse(core, x, y, buttons);
-            }
-        });
-        root.addView(view, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        Button importExe = new Button(this);
+        importExe.setText("Import EXE");
+        importExe.setTextSize(16);
+        importExe.setOnClickListener(v -> pick(REQ_EXE));
+        buttons.addView(importExe, weight());
+
+        Button importZip = new Button(this);
+        importZip.setText("Import ZIP");
+        importZip.setTextSize(16);
+        importZip.setOnClickListener(v -> pick(REQ_ZIP));
+        LinearLayout.LayoutParams zipParams = weight();
+        zipParams.leftMargin = pad / 2;
+        buttons.addView(importZip, zipParams);
+
+        root.addView(buttons);
+
+        TextView caption = new TextView(this);
+        caption.setText("PROGRAMS");
+        caption.setTextColor(0xFF7F8C99);
+        caption.setTextSize(12);
+        caption.setPadding(pad, 0, pad, pad / 3);
+        root.addView(caption);
+
+        empty = new TextView(this);
+        empty.setText("Nothing imported yet.");
+        empty.setTextColor(0xFF7F8C99);
+        empty.setTextSize(15);
+        empty.setPadding(pad, pad, pad, pad);
+        root.addView(empty);
+
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
-        startEmulator();
+        empty.setVisibility(View.GONE);
     }
 
-    private byte[] readAsset(String name) throws IOException {
-        InputStream in = getAssets().open(name);
+    private LinearLayout.LayoutParams weight() {
+        return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refresh();
+    }
+
+    private void refresh() {
+        list.removeAllViews();
+        List<Programs.Entry> entries = Programs.list(this);
+        empty.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
+        for (Programs.Entry e : entries) list.addView(row(e));
+    }
+
+    private View row(Programs.Entry e) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad * 2 / 3, pad, pad * 2 / 3);
+        box.setBackgroundColor(0xFF1D2127);
+        box.setClickable(true);
+        box.setFocusable(true);
+
+        TextView name = new TextView(this);
+        name.setText(e.title());
+        name.setTextColor(0xFFF2F2F2);
+        name.setTextSize(19);
+        box.addView(name);
+
+        TextView info = new TextView(this);
+        info.setText(String.format(Locale.US, "%s  •  %d files kept", e.exe, e.fileCount()));
+        info.setTextColor(0xFF8FA3B8);
+        info.setTextSize(13);
+        box.addView(info);
+
+        box.setOnClickListener(v -> start(e));
+        box.setOnLongClickListener(v -> {
+            askDelete(e);
+            return true;
+        });
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, 0, 0, Math.max(2, pad / 4));
+        box.setLayoutParams(params);
+        box.setMinimumHeight(Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 60,
+                getResources().getDisplayMetrics())));
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        return box;
+    }
+
+    private void start(Programs.Entry e) {
+        Intent i = new Intent(this, EmulatorActivity.class);
+        i.putExtra(EmulatorActivity.EXTRA_DIR, e.dir.getAbsolutePath());
+        i.putExtra(EmulatorActivity.EXTRA_EXE, e.exe);
+        startActivity(i);
+    }
+
+    private void askDelete(Programs.Entry e) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete " + e.title() + "?")
+                .setMessage("The program and its files are removed from the app.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    Programs.delete(e);
+                    refresh();
+                })
+                .show();
+    }
+
+    private void pick(int what) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
         try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(1024, in.available()));
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            return out.toByteArray();
-        } finally {
-            in.close();
-        }
-    }
-
-    private void startEmulator() {
-        byte[] exe;
-        try {
-            exe = readAsset(ASSET);
-        } catch (IOException e) {
-            status.setText("cannot read asset: " + e.getMessage());
-            return;
-        }
-        synchronized (lock) {
-            core = Native.open(exe);
-        }
-        if (core == 0) {
-            status.setText("not a 16-bit Windows program: " + ASSET);
-            return;
-        }
-        status.setText(ASSET);
-        running = true;
-        thread = new Thread(this::loop, "hlewind-core");
-        thread.start();
-    }
-
-    private void loop() {
-        int[] pixels = new int[640 * 480];
-        while (running) {
-            int state;
-            boolean dirty;
-            int w, h;
-            synchronized (lock) {
-                if (core == 0) break;
-                state = Native.run(core, STEP_BUDGET);
-                dirty = Native.dirty(core) != 0;
-                w = Native.width(core);
-                h = Native.height(core);
-                if (dirty) {
-                    if (pixels.length < w * h) pixels = new int[w * h];
-                    Native.screen(core, pixels);
-                }
-            }
-            if (dirty) {
-                final int[] src = pixels.clone();
-                final int fw = w, fh = h;
-                runOnUiThread(() -> view.setFrame(src, fw, fh));
-            }
-            if (state == 2) {
-                runOnUiThread(() -> status.setText("program ended"));
-                break;
-            }
-            // Idle means the program waits for input: do not spin.
-            if (state == 0 && !dirty) {
-                SystemClock.sleep(8);
-            }
+            startActivityForResult(i, what);
+        } catch (RuntimeException ex) {
+            toast("no file picker on this device");
         }
     }
 
     @Override
-    protected void onDestroy() {
-        running = false;
-        if (thread != null) {
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        String name = Programs.displayName(this, uri);
+        toast("importing " + name + "...");
+        if (requestCode == REQ_EXE) importExe(uri, name);
+        else if (requestCode == REQ_ZIP) importZip(uri, name);
+    }
+
+    private void importExe(Uri uri, String name) {
+        new Thread(() -> {
+            String message;
             try {
-                thread.join(500);
-            } catch (InterruptedException ignored) {
+                Programs.Entry e = Programs.importExe(this, uri, name);
+                message = e.title() + " imported";
+            } catch (Exception ex) {
+                message = "import failed: " + ex.getMessage();
             }
+            final String text = message;
+            runOnUiThread(() -> {
+                toast(text);
+                refresh();
+            });
+        }, "hlewind-import").start();
+    }
+
+    private void importZip(Uri uri, String name) {
+        if (!name.toLowerCase(Locale.US).endsWith(".zip")) {
+            toast("choose a .zip file");
+            return;
         }
-        synchronized (lock) {
-            if (core != 0) {
-                Native.close(core);
-                core = 0;
+        new Thread(() -> {
+            File dir = new File(Programs.root(this), "p" + System.currentTimeMillis());
+            dir.mkdirs();
+            List<String> exes;
+            try {
+                exes = Programs.extractZip(this, uri, dir);
+            } catch (Exception ex) {
+                runOnUiThread(() -> toast("extract failed: " + ex.getMessage()));
+                return;
             }
+            runOnUiThread(() -> chooseExe(dir, exes));
+        }, "hlewind-unzip").start();
+    }
+
+    private void chooseExe(File dir, List<String> exes) {
+        if (exes.isEmpty()) {
+            toast("no .exe found in the zip");
+            new AlertDialog.Builder(this)
+                    .setTitle("No .EXE in this ZIP")
+                    .setMessage("The archive was extracted but holds no executable. Delete it?")
+                    .setNegativeButton("Keep files", null)
+                    .setPositiveButton("Delete", (d, w) -> {
+                        deleteQuietly(dir);
+                        refresh();
+                    })
+                    .show();
+            return;
         }
-        super.onDestroy();
+        if (exes.size() == 1) {
+            saveExe(dir, exes.get(0));
+            return;
+        }
+        String[] names = exes.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("Which program do you want to run?")
+                .setItems(names, (d, which) -> saveExe(dir, names[which]))
+                .setNegativeButton("Cancel", (d, w) -> {
+                    deleteQuietly(dir);
+                    refresh();
+                })
+                .show();
+    }
+
+    private void saveExe(File dir, String exe) {
+        try {
+            Programs.setExe(dir, exe);
+            toast("imported " + new Programs.Entry(dir, exe).title());
+        } catch (Exception ex) {
+            toast("import failed: " + ex.getMessage());
+            deleteQuietly(dir);
+        }
+        refresh();
+    }
+
+    private void deleteQuietly(File dir) {
+        Programs.deleteFolder(dir);
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 }
