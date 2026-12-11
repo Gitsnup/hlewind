@@ -17,6 +17,9 @@ jobs:
   apk:
     name: Build debug APK
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
 
@@ -25,13 +28,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install SDK and NDK packages
+      - name: Install SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" \
-            "ndk;25.2.9519653" "cmake;3.22.1"
+          set -e
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          echo "$TOOLS" >> "$GITHUB_PATH"
+          yes | "$TOOLS/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          "$TOOLS/sdkmanager" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
 
       - uses: gradle/actions/setup-gradle@v3
         with:
