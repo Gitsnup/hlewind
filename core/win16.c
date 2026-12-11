@@ -1,0 +1,876 @@
+/* HLEWind - Windows 3.x API (KERNEL, USER, GDI) at a high level.
+ *
+ * Argument layout: PASCAL convention, so the first declared argument is the
+ * deepest on the stack. A far pointer occupies two words with the offset at
+ * the lower address (args[i]) and the segment at args[i+1]. A DWORD has its
+ * low word at args[i]. Every entry lists the exact argument byte count: the
+ * callee removes that many bytes.
+ */
+#include "hlew_int.h"
+#include "win16_ordinals.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+#define W(i)  ((int)(uint16_t)args[i])
+#define SP(i) ((int)(int16_t)args[i])
+/* A 32-bit value pushed on the stack has its high word at the deeper address,
+ * so for a far pointer args[i] is the segment and args[i+1] the offset. */
+#define PSEG(i) ((uint16_t)args[i])
+#define OFF(i) ((uint16_t)args[i + 1])
+#define DW(i) ((uint32_t)(((uint32_t)(uint16_t)args[i] << 16) | (uint16_t)args[i + 1]))
+#define RETL(v) do { uint32_t r_ = (uint32_t)(v); h->ax = (uint16_t)(r_ & 0xFFFF); h->dx = (uint16_t)(r_ >> 16); } while (0)
+#define RETW(v) do { h->ax = (uint16_t)(v); } while (0)
+
+/* ------------------------------------------------------------ local heap
+ *
+ * In Windows 3.x protected mode a local handle is usable directly as a
+ * selector, so LocalAlloc hands out real paragraphs of our flat memory.
+ */
+typedef struct { uint16_t para; uint16_t size; int used; } HeapBlock;
+static HeapBlock heap[64];
+static uint16_t heap_next = 0x7000;
+static int heap_init;
+
+static uint16_t local_alloc(uint16_t bytes) {
+    int i;
+    uint16_t paras = (uint16_t)((bytes + 15) / 16 + 2);
+    if (!heap_init) { memset(heap, 0, sizeof(heap)); heap_init = 1; }
+    for (i = 0; i < 64; i++)
+        if (!heap[i].used) {
+            heap[i].used = 1;
+            heap[i].para = heap_next;
+            heap[i].size = paras;
+            heap_next = (uint16_t)((heap_next + paras + 15) & 0xFFF0);
+            if (heap_next < 0x7000 || heap_next + paras >= 0x8000) heap_next = 0x7000;
+            return heap[i].para;
+        }
+    return 0;
+}
+
+/* ------------------------------------------------------------------- GDI */
+
+static uint32_t sys_color(int idx) {
+    static const uint32_t table[16] = {
+        0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
+        0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF
+    };
+    if (idx < 0 || idx > 15) return 0xFFFFFF;
+    return table[idx];
+}
+
+static int api_SetBkMode(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    if (dc) dc->bk_mode = W(1);
+    RETW(1);
+    return 1;
+}
+static int api_SetBkColor(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint32_t old = dc ? dc->bk_color : 0;
+    if (dc) dc->bk_color = DW(1) & 0xFFFFFFu;
+    RETL(old);
+    return 1;
+}
+static int api_SetTextColor(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint32_t old = dc ? dc->text_color : 0;
+    if (dc) dc->text_color = DW(1) & 0xFFFFFFu;
+    RETL(old);
+    return 1;
+}
+static int api_MoveTo(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    if (dc) { dc->cur_x = SP(1); dc->cur_y = SP(2); }
+    RETL(0);
+    return 1;
+}
+static int api_LineTo(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    if (dc) {
+        gdi_line(h, dc, dc->cur_x, dc->cur_y, SP(1), SP(2), dc->text_color);
+        dc->cur_x = SP(1);
+        dc->cur_y = SP(2);
+    }
+    RETW(1);
+    return 1;
+}
+static int api_Ellipse(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    int l = SP(1), t = SP(2), r = SP(3), b = SP(4);
+    if (dc) {
+        int w = r - l, hh = b - t;
+        int y, cx, cy, rx, ry;
+        if (w <= 0 || hh <= 0) { gdi_fill(h, dc, l, t, l + 1, t + 1, dc->pen_color); RETW(1); return 1; }
+        rx = w / 2; ry = hh / 2;
+        cx = l + rx; cy = t + ry;
+        for (y = t; y < b; y++) {
+            int dy = y - cy;
+            int dx = 0;
+            /* integer approximation of the ellipse half width */
+            while (dx * dx * ry * ry + dy * dy * rx * rx <= (long)rx * rx * ry * ry && dx <= rx) dx++;
+            gdi_fill(h, dc, cx - dx + 1, y, cx + dx, y + 1, dc->brush_color);
+        }
+        /* outline */
+        for (y = t; y < b; y++) {
+            int dy = y - cy, dx = 0;
+            while (dx * dx * ry * ry + dy * dy * rx * rx <= (long)rx * rx * ry * ry && dx <= rx) dx++;
+            gdi_fill(h, dc, cx - dx + 1, y, cx - dx + 2, y + 1, dc->pen_color);
+            gdi_fill(h, dc, cx + dx - 1, y, cx + dx, y + 1, dc->pen_color);
+        }
+    }
+    RETW(1);
+    return 1;
+}
+static int api_PatBlt(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    int x = SP(1), y = SP(2), w = SP(3), hh = SP(4);
+    uint32_t col;
+    if (!dc) { RETW(0); return 1; }
+    col = dc->brush_color;
+    if (dc->pat > 0) {
+        GdiBmp *b = &h->bmp[dc->pat - 1];
+        int yy, xx;
+        for (yy = 0; yy < hh; yy++)
+            for (xx = 0; xx < w; xx++) {
+                int sx = xx % (b->w ? b->w : 1), sy = yy % (b->h ? b->h : 1);
+                uint32_t c = col;
+                if (b->bits && b->w) {
+                    int bit = b->bits[sy * b->stride + sx / 8] & (0x80 >> (sx & 7));
+                    c = bit ? 0x000000u : 0xFFFFFFu;
+                }
+                gdi_fill(h, dc, x + xx, y + yy, x + xx + 1, y + yy + 1, c);
+            }
+    } else {
+        gdi_fill(h, dc, x, y, x + w, y + hh, col);
+    }
+    RETW(1);
+    return 1;
+}
+static int api_TextOut(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    int x = SP(1), y = SP(2);
+    int n = W(5);
+    char buf[256];
+    if (n > 255) n = 255;
+    if (dc) {
+        mem_copyout(h, PSEG(3), OFF(3), buf, n);
+        buf[n] = 0;
+        gdi_text(h, dc, x, y, buf, dc->text_color, 0);
+    }
+    RETW(1);
+    return 1;
+}
+static int api_SelectObject(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint16_t obj = (uint16_t)args[1];
+    uint16_t old = 0;
+    if (dc) {
+        if (obj >= 0x3000 && obj < 0x3008) {
+            old = dc->brush;
+            dc->brush = obj;
+            dc->brush_color = h->brush_color[obj - 0x3000];
+            dc->pat = 0;
+        } else if (obj >= 0x3100 && obj < 0x3104) {
+            old = dc->pen;
+            dc->pen = obj;
+            dc->pen_color = h->pen_color[obj - 0x3100];
+        } else if (obj >= 0x3200 && obj < 0x3204) {
+            old = dc->font;
+            dc->font = obj;
+        } else if (obj >= 0x2000 && obj < 0x2010) {
+            old = dc->brush;
+            dc->brush = obj;
+            dc->brush_color = h->brush_color[obj & 0x0F];
+            dc->pat = h->brush_pat[obj & 0x0F];
+        } else if (obj >= 0x4000 && obj < 0x4010) {
+            old = dc->brush;
+        }
+    }
+    RETW(old);
+    return 1;
+}
+static int api_CreateBitmap(Hlew *h, uint16_t *args) {
+    int w = W(0), hh = W(1), planes = W(2), bpp = W(3);
+    int stride, i, id;
+    (void)planes;
+    if (w <= 0 || hh <= 0 || w > 1024 || hh > 1024) { RETW(0); return 1; }
+    stride = ((w * (bpp ? bpp : 1) + 15) / 16) * 2;
+    for (id = 0; id < 16; id++) if (!h->bmp[id].w) break;
+    if (id >= 16) { RETW(0); return 1; }
+    h->bmp[id].w = w;
+    h->bmp[id].h = hh;
+    h->bmp[id].bpp = bpp ? bpp : 1;
+    h->bmp[id].stride = stride;
+    h->bmp[id].topdown = 0;
+    h->bmp[id].bits = (uint8_t *)calloc(1, (size_t)(stride * hh));
+    if (OFF(4) && PSEG(4) && h->bmp[id].bits) {
+        for (i = 0; i < hh; i++)
+            mem_copyout(h, PSEG(4), (uint16_t)(OFF(4) + i * stride),
+                        h->bmp[id].bits + i * stride, stride);
+    }
+    RETW((uint16_t)(0x4000 + id));
+    return 1;
+}
+static int api_CreatePatternBrush(Hlew *h, uint16_t *args) {
+    uint16_t hbmp = (uint16_t)args[0];
+    int id;
+    for (id = 0; id < 16; id++) if (!h->brush_used[id]) break;
+    if (id >= 16) { RETW(0); return 1; }
+    h->brush_used[id] = 1;
+    h->brush_pat[id] = (int)(hbmp & 0x0F) + 1;
+    h->brush_color[id] = 0x008080u;
+    RETW((uint16_t)(0x2000 + id));
+    return 1;
+}
+static int api_CreateSolidBrush(Hlew *h, uint16_t *args) {
+    int id;
+    for (id = 0; id < 16; id++) if (!h->brush_used[id]) break;
+    if (id >= 16) { RETW(0); return 1; }
+    h->brush_used[id] = 1;
+    h->brush_pat[id] = 0;
+    h->brush_color[id] = DW(0) & 0xFFFFFFu;
+    RETW((uint16_t)(0x2000 + id));
+    return 1;
+}
+static int api_CreatePen(Hlew *h, uint16_t *args) {
+    int id;
+    (void)args;
+    for (id = 0; id < 16; id++) if (!h->pen_color[id]) break;
+    if (id >= 16) { RETW(0); return 1; }
+    h->pen_color[id] = DW(2) & 0xFFFFFFu;
+    RETW((uint16_t)(0x4000 + id));
+    return 1;
+}
+static int api_DeleteObject(Hlew *h, uint16_t *args) {
+    uint16_t obj = (uint16_t)args[0];
+    if (obj >= 0x4000 && obj < 0x4000 + 16) {
+        int id = obj - 0x4000;
+        if (h->bmp[id].bits) free(h->bmp[id].bits);
+        memset(&h->bmp[id], 0, sizeof(GdiBmp));
+    }
+    if (obj >= 0x2000 && obj < 0x2010) h->brush_used[obj - 0x2000] = 0;
+    RETW(1);
+    return 1;
+}
+static int api_GetDeviceCaps(Hlew *h, uint16_t *args) {
+    int idx = W(1), v = 0;
+    (void)h;
+    switch (idx) {
+    case 0: v = 0x0100; break;
+    case 2: v = 1; break;
+    case 4: v = 169; break;
+    case 6: v = 127; break;
+    case 8: v = HLEW_SCREEN_W; break;
+    case 10: v = HLEW_SCREEN_H; break;
+    case 12: v = 8; break;
+    case 14: v = 1; break;
+    case 16: v = 16; break;
+    case 18: v = 16; break;
+    case 22: v = 4; break;
+    case 24: v = 256; break;
+    case 40: v = 36; break;
+    case 42: v = 36; break;
+    case 44: v = 36; break;
+    case 88: v = 96; break;
+    case 90: v = 96; break;
+    default: v = 0; break;
+    }
+    RETW(v);
+    return 1;
+}
+static int api_GetStockObject(Hlew *h, uint16_t *args) {
+    int idx = W(0);
+    if (idx >= 0 && idx < 6) {
+        static const uint32_t brushes[6] = {0xFFFFFF, 0xC0C0C0, 0x808080, 0x404040, 0x000000, 0xFFFFFF};
+        h->brush_color[idx] = brushes[idx];
+        h->brush_used[idx] = 1;
+        RETW((uint16_t)(0x3000 + idx));
+        return 1;
+    }
+    if (idx >= 6 && idx <= 8) {
+        static const uint32_t pens[3] = {0xFFFFFF, 0x000000, 0x000000};
+        h->pen_color[idx - 6] = pens[idx - 6];
+        RETW((uint16_t)(0x3100 + (idx - 6)));
+        return 1;
+    }
+    if (idx >= 10 && idx <= 13) { RETW((uint16_t)(0x3200 + (idx - 10))); return 1; }
+    RETW((uint16_t)(0x3000));
+    return 1;
+}
+static int api_GetTextExtent(Hlew *h, uint16_t *args) {
+    int n = W(3);
+    char buf[512];
+    int w;
+    if (n > 511) n = 511;
+    mem_copyout(h, PSEG(1), OFF(1), buf, n);
+    buf[n] = 0;
+    w = gdi_text_width(buf, 0);
+    RETL((uint32_t)(((uint32_t)16 << 16) | (uint32_t)(uint16_t)w));
+    return 1;
+}
+static int api_GetTextMetrics(Hlew *h, uint16_t *args) {
+    uint16_t tm[19];
+    memset(tm, 0, sizeof(tm));
+    tm[0] = 16; tm[1] = 12; tm[2] = 4; tm[3] = 2; tm[4] = 0;
+    tm[5] = 8; tm[6] = 8; tm[7] = 400; tm[8] = 0;
+    tm[11] = 32; tm[12] = 127; tm[13] = 127; tm[14] = 32;
+    tm[15] = 0x31; tm[16] = 0;
+    mem_copyin(h, PSEG(1), OFF(1), tm, 38);
+    RETW(1);
+    return 1;
+}
+static int api_UnrealizeObject(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
+static int api_GetBkColor(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    RETL(dc ? dc->bk_color : 0xFFFFFF);
+    return 1;
+}
+static int api_GetTextColor(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    RETL(dc ? dc->text_color : 0);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ USER */
+
+static int api_InitApp(Hlew *h, uint16_t *args) { (void)args; RETW(1); (void)h; return 1; }
+static int api_InitTask(Hlew *h, uint16_t *args) { (void)args; RETW(1); return 1; }
+static int api_WaitEvent(Hlew *h, uint16_t *args) { (void)args; RETW(0); (void)h; return 1; }
+static int api_LocalAlloc(Hlew *h, uint16_t *args) {
+    (void)h;
+    RETW(local_alloc((uint16_t)W(1)));
+    return 1;
+}
+static int api_LocalFree(Hlew *h, uint16_t *args) {
+    int i;
+    (void)h;
+    for (i = 0; i < 64; i++)
+        if (heap[i].used && heap[i].para == (uint16_t)args[0]) heap[i].used = 0;
+    RETW(0);
+    return 1;
+}
+static int api_LockSegment(Hlew *h, uint16_t *args) { (void)h; RETW((uint16_t)args[0]); return 1; }
+static int api_UnlockSegment(Hlew *h, uint16_t *args) { (void)h; RETW((uint16_t)args[0]); return 1; }
+static int api_GetModuleUsage(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
+static int api_MakeProcInstance(Hlew *h, uint16_t *args) {
+    uint32_t fp = ((uint32_t)PSEG(0) << 16) | OFF(0);
+    (void)h;
+    RETL(fp);
+    return 1;
+}
+static int api_GetInstanceData(Hlew *h, uint16_t *args) { (void)h; RETW(W(3)); return 1; }
+static int api_lstrlen(Hlew *h, uint16_t *args) {
+    int n = 0;
+    while (n < 0x7FFF && mem_r8(h, PSEG(0), (uint16_t)(OFF(0) + n))) n++;
+    RETW(n);
+    return 1;
+}
+
+static int api_GetMessage(Hlew *h, uint16_t *args) {
+    Msg m;
+    if (!ui_peek_msg(h, (uint16_t)args[2], (uint16_t)args[3], (uint16_t)args[4], &m, NULL))
+        return 0;
+    ui_next_msg(h, &m);
+    if (m.message == 0x0012) { RETW(0); h->state = 2; return 1; }
+    mem_w16(h, PSEG(0), OFF(0), m.hwnd);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 2), m.message);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 4), m.wparam);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 6), (uint16_t)((uint32_t)m.lparam & 0xFFFF));
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 8), (uint16_t)((uint32_t)m.lparam >> 16));
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 10), (uint16_t)m.time);
+    RETW(1);
+    return 1;
+}
+static int api_PeekMessage(Hlew *h, uint16_t *args) {
+    Msg m;
+    int idx = -1;
+    if (!ui_peek_msg(h, (uint16_t)args[2], (uint16_t)args[3], (uint16_t)args[4], &m, &idx)) {
+        RETW(0);
+        return 1;
+    }
+    if (m.message == 0x0012) h->state = 2;
+    mem_w16(h, PSEG(0), OFF(0), m.hwnd);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 2), m.message);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 4), m.wparam);
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 6), (uint16_t)((uint32_t)m.lparam & 0xFFFF));
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 8), (uint16_t)((uint32_t)m.lparam >> 16));
+    mem_w16(h, PSEG(0), (uint16_t)(OFF(0) + 10), (uint16_t)m.time);
+    if (W(5)) ui_remove_msg(h, idx);
+    RETW(1);
+    return 1;
+}
+static int api_PostMessage(Hlew *h, uint16_t *args) {
+    ui_post(h, (uint16_t)args[0], (uint16_t)args[1], (uint16_t)args[2], (int32_t)DW(3));
+    RETW(1);
+    return 1;
+}
+static int api_PostQuitMessage(Hlew *h, uint16_t *args) {
+    ui_post(h, 0, 0x0012, (uint16_t)args[0], 0);
+    RETW(0);
+    return 1;
+}
+static int api_TranslateMessage(Hlew *h, uint16_t *args) {
+    uint16_t seg = PSEG(0), off = OFF(0);
+    uint16_t msg = mem_r16(h, seg, (uint16_t)(off + 2));
+    uint16_t vk = mem_r16(h, seg, (uint16_t)(off + 4));
+    uint16_t hwnd = mem_r16(h, seg, off);
+    if (msg == 0x0100 && vk >= 0x20 && vk < 0x7F) {
+        ui_post(h, hwnd, 0x0102, vk, 1);
+        RETW(1);
+        return 1;
+    }
+    if (msg == 0x0100 && vk == 0x0D) {
+        ui_post(h, hwnd, 0x0102, 0x0D, 1);
+        RETW(1);
+        return 1;
+    }
+    RETW(0);
+    return 1;
+}
+static int api_DispatchMessage(Hlew *h, uint16_t *args) {
+    uint16_t seg = PSEG(0), off = OFF(0), hwnd, msg, wp;
+    int32_t lp;
+    Hwnd *w;
+    int16_t a[5];
+    hwnd = mem_r16(h, seg, off);
+    msg = mem_r16(h, seg, (uint16_t)(off + 2));
+    wp = mem_r16(h, seg, (uint16_t)(off + 4));
+    lp = (int32_t)((uint32_t)mem_r16(h, seg, (uint16_t)(off + 6)) |
+                   ((uint32_t)mem_r16(h, seg, (uint16_t)(off + 8)) << 16));
+    w = ui_find(h, hwnd);
+    if (!w || !w->wndproc_seg) { RETW(0); return 1; }
+    a[0] = (int16_t)hwnd;
+    a[1] = (int16_t)msg;
+    a[2] = (int16_t)wp;
+    a[3] = (int16_t)((uint32_t)lp >> 16);
+    a[4] = (int16_t)((uint32_t)lp & 0xFFFF);
+    RETL(call_guest(h, w->wndproc_seg, w->wndproc_off, 10, a));
+    return 1;
+}
+static int api_RegisterClass(Hlew *h, uint16_t *args) {
+    uint16_t seg = PSEG(0), off = OFF(0);
+    uint16_t proc_off, proc_seg, brush;
+    char name[32];
+    uint32_t bg = 0xFFFFFFu;
+    proc_off = mem_r16(h, seg, (uint16_t)(off + 2));
+    proc_seg = mem_r16(h, seg, (uint16_t)(off + 4));
+    brush = mem_r16(h, seg, (uint16_t)(off + 16));
+    if (brush >= 1 && brush <= 16) bg = sys_color(brush - 1);
+    else if (brush >= 0x2000) bg = h->brush_color[brush & 0x0F];
+    mem_cstr(h, mem_r16(h, seg, (uint16_t)(off + 24)),
+             mem_r16(h, seg, (uint16_t)(off + 22)), name, sizeof(name));
+    win16_log(h, "RegisterClass '%s' proc=%04x:%04x brush=%04x", name, proc_seg, proc_off, brush);
+    ui_register_class(h, name, proc_seg, proc_off, bg);
+    RETW(0xC001);
+    return 1;
+}
+static int api_CreateWindow(Hlew *h, uint16_t *args) {
+    char cls[64], title[128];
+    uint16_t hwnd;
+    mem_cstr(h, PSEG(0), OFF(0), cls, sizeof(cls));
+    mem_cstr(h, PSEG(2), OFF(2), title, sizeof(title));
+    {
+        int wx = SP(6), wy = SP(7), wcx = W(8), wcy = W(9);
+        if (wx == -32768) { wx = (HLEW_SCREEN_W - wcx) / 2; if (wx < 0) wx = 0; }
+        if (wy == -32768) { wy = (HLEW_SCREEN_H - wcy) / 2; if (wy < 0) wy = 0; }
+        hwnd = ui_create_window(h, (uint16_t)args[10], cls, title, wx, wy, wcx, wcy,
+                                DW(4), (uint16_t)args[11]);
+    }
+    win16_log(h, "CreateWindow cls='%s' title='%s' style=%04lx rect=%d,%d,%d,%d menu=%04x -> hwnd %04x",
+              cls, title, (unsigned long)DW(4), SP(6), SP(7), W(8), W(9), (uint16_t)args[11], hwnd);
+    /* Windows sends WM_CREATE from inside CreateWindow, before it returns. */
+    if (hwnd) {
+        Hwnd *w = ui_find(h, hwnd);
+        if (w && w->wndproc_seg) {
+            int16_t a[5];
+            a[0] = (int16_t)hwnd;
+            a[1] = 0x0001;      /* WM_CREATE */
+            a[2] = 0;
+            a[3] = 0;
+            a[4] = 0;
+            int16_t rc = (int16_t)call_guest(h, w->wndproc_seg, w->wndproc_off, 10, a);
+            if (rc == -1) {
+                w->visible = 0;
+                RETW(0);
+                return 1;
+            }
+        }
+    }
+    RETW(hwnd);
+    return 1;
+}
+static void erase_client(Hlew *h, Hwnd *w, uint32_t color) {
+    Dc dc;
+    memset(&dc, 0, sizeof(dc));
+    dc.ox = w->client.left;
+    dc.oy = w->client.top;
+    dc.clip.left = w->client.left;
+    dc.clip.top = w->client.top;
+    dc.clip.right = w->client.right;
+    dc.clip.bottom = w->client.bottom;
+    dc.brush_color = color;
+    gdi_fill(h, &dc, 0, 0, w->client.right - w->client.left,
+             w->client.bottom - w->client.top, color);
+}
+static int api_ShowWindow(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    int cmd = W(1);
+    win16_log(h, "ShowWindow %04x cmd=%d found=%d", (uint16_t)args[0], cmd, w != NULL);
+    if (w) {
+        w->needs_bg = 1;
+        h->clear_desktop = 1;
+        if (cmd == 0) { w->visible = 0; }
+        else {
+            w->visible = 1;
+            erase_client(h, w, w->bg);
+            h->hwnd_active = w->hwnd;
+            /* Windows only invalidates here; UpdateWindow sends WM_PAINT. */
+        }
+        ui_compose(h);
+        h->state = 1;
+    }
+    RETW(w && w->visible && cmd != 6);
+    return 1;
+}
+static int api_UpdateWindow(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    int16_t a[5];
+    win16_log(h, "UpdateWindow %04x proc=%04x:%04x", (uint16_t)args[0], w ? w->wndproc_seg : 0, w ? w->wndproc_off : 0);
+    if (w && w->wndproc_seg) {
+        a[0] = (int16_t)w->hwnd;
+        a[1] = 0x000F;
+        a[2] = 0;
+        a[3] = 0;
+        a[4] = 0;
+        w->dirty = 0;
+        call_guest(h, w->wndproc_seg, w->wndproc_off, 10, a);
+    }
+    RETW(1);
+    return 1;
+}
+static int api_BeginPaint(Hlew *h, uint16_t *args) {
+    uint16_t hwnd = (uint16_t)args[0];
+    uint16_t seg = PSEG(1), off = OFF(1);
+    Hwnd *w = ui_find(h, hwnd);
+    uint16_t hdc;
+    if (!w) { RETW(0); return 1; }
+    hdc = ui_get_dc(h, hwnd);
+    if (!hdc) { RETW(0); return 1; }
+    mem_w16(h, seg, off, hdc);
+    mem_w16(h, seg, (uint16_t)(off + 2), 1);
+    mem_w16(h, seg, (uint16_t)(off + 4), 0);
+    mem_w16(h, seg, (uint16_t)(off + 6), 0);
+    mem_w16(h, seg, (uint16_t)(off + 8), (uint16_t)(w->client.right - w->client.left));
+    mem_w16(h, seg, (uint16_t)(off + 10), (uint16_t)(w->client.bottom - w->client.top));
+    w->dirty = 0;
+    RETW(hdc);
+    return 1;
+}
+static int api_EndPaint(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    ui_release_dc(h, (uint16_t)args[0]);
+    if (w) {
+        int i;
+        for (i = 0; i < 8; i++) if (h->dc[i].used && h->dc[i].hwnd == w->hwnd) h->dc[i].used = 0;
+    }
+    RETW(1);
+    return 1;
+}
+static int api_GetDC(Hlew *h, uint16_t *args) {
+    RETW(ui_get_dc(h, (uint16_t)args[0]));
+    return 1;
+}
+static int api_ReleaseDC(Hlew *h, uint16_t *args) {
+    ui_release_dc(h, (uint16_t)args[1]);
+    RETW(1);
+    return 1;
+}
+static int api_GetClientRect(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) {
+        mem_w16(h, PSEG(1), OFF(1), 0);
+        mem_w16(h, PSEG(1), (uint16_t)(OFF(1) + 2), 0);
+        mem_w16(h, PSEG(1), (uint16_t)(OFF(1) + 4), (uint16_t)(w->client.right - w->client.left));
+        mem_w16(h, PSEG(1), (uint16_t)(OFF(1) + 6), (uint16_t)(w->client.bottom - w->client.top));
+    }
+    RETW(1);
+    return 1;
+}
+static int api_ClientToScreen(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) {
+        int x = (int16_t)mem_r16(h, PSEG(1), OFF(1));
+        int y = (int16_t)mem_r16(h, PSEG(1), (uint16_t)(OFF(1) + 2));
+        mem_w16(h, PSEG(1), OFF(1), (uint16_t)(x + w->client.left));
+        mem_w16(h, PSEG(1), (uint16_t)(OFF(1) + 2), (uint16_t)(y + w->client.top));
+    }
+    RETW(1);
+    return 1;
+}
+static int api_DefWindowProc(Hlew *h, uint16_t *args) {
+    uint16_t hwnd = (uint16_t)args[0], msg = (uint16_t)args[1];
+    switch (msg) {
+    case 0x0001: RETW(1); return 1;   /* WM_CREATE */
+    case 0x0014: RETW(1); return 1;   /* WM_ERASEBKGND */
+    case 0x000F: {                    /* WM_PAINT: nothing to draw */
+        RETW(0);
+        return 1;
+    }
+    case 0x0010: {                    /* WM_CLOSE */
+        Hwnd *w = ui_find(h, hwnd);
+        if (w) w->visible = 0;
+        ui_post(h, hwnd, 0x0002, 0, 0);
+        ui_compose(h);
+        RETW(0);
+        return 1;
+    }
+    case 0x0002: {                    /* WM_DESTROY */
+        int i, any = 0;
+        for (i = 0; i < h->nwin; i++) if (h->win[i].visible) any = 1;
+        if (!any) ui_post(h, 0, 0x0012, 0, 0);
+        RETW(0);
+        return 1;
+    }
+    case 0x0020: RETW(0); return 1;   /* WM_SETCURSOR */
+    default: RETW(0); return 1;
+    }
+}
+static int api_MessageBox(Hlew *h, uint16_t *args) {
+    char text[512], caption[128];
+    mem_cstr(h, PSEG(1), OFF(1), text, sizeof(text));
+    mem_cstr(h, PSEG(3), OFF(3), caption, sizeof(caption));
+    if (!h->mbox_active) {
+        ui_show_message(h, text, caption[0] ? caption : "HLEWind");
+        return 0;   /* wait for the click, then return */
+    }
+    if (!(h->mouse_btn & 1)) return 0;
+    h->mbox_active = 0;
+    ui_close_message(h);
+    RETW(1);
+    return 1;
+}
+static int api_SetWindowText(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) mem_cstr(h, PSEG(1), OFF(1), w->title, sizeof(w->title));
+    RETW(1);
+    return 1;
+}
+static int api_IsIconic(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_SetCapture(Hlew *h, uint16_t *args) {
+    uint16_t prev = h->hwnd_capture;
+    h->hwnd_capture = (uint16_t)args[0];
+    RETW(prev);
+    return 1;
+}
+static int api_ReleaseCapture(Hlew *h, uint16_t *args) {
+    (void)args;
+    h->hwnd_capture = 0;
+    RETW(0);
+    return 1;
+}
+static int api_SetFocus(Hlew *h, uint16_t *args) {
+    uint16_t prev = h->hwnd_active;
+    h->hwnd_active = (uint16_t)args[0];
+    RETW(prev);
+    return 1;
+}
+static int api_SetTimer(Hlew *h, uint16_t *args) {
+    h->timer_hwnd = (uint16_t)args[0];
+    h->timer_id = W(1) ? W(1) : 1;
+    h->timer_elapse = W(2) ? W(2) : 100;
+    h->timer_next = h->clock_ms + (uint32_t)h->timer_elapse;
+    RETW((uint16_t)h->timer_id);
+    return 1;
+}
+static int api_KillTimer(Hlew *h, uint16_t *args) {
+    if (h->timer_id == W(1)) h->timer_id = 0;
+    RETW(1);
+    return 1;
+}
+static int api_GetKeyState(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_GetSystemMetrics(Hlew *h, uint16_t *args) {
+    int v = 0;
+    (void)h;
+    switch (W(0)) {
+    case 0: v = HLEW_SCREEN_W; break;
+    case 1: v = HLEW_SCREEN_H; break;
+    case 4: v = 18; break;
+    case 5: case 6: v = 3; break;
+    case 11: case 12: v = 3; break;
+    case 15: v = 0; break;
+    case 16: v = HLEW_SCREEN_W; break;
+    case 17: v = 18; break;
+    case 32: case 33: v = 3; break;
+    default: v = 0; break;
+    }
+    RETW(v);
+    return 1;
+}
+static int api_LoadCursor(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0x7001); return 1; }
+static int api_LoadIcon(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0x7002); return 1; }
+static int api_LoadString(Hlew *h, uint16_t *args) {
+    mem_w8(h, PSEG(2), OFF(2), 0);
+    RETW(0);
+    return 1;
+}
+static int api_LoadAccelerators(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_TranslateAccelerator(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_SetCursor(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0x7001); return 1; }
+static int api_SetCursorPos(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
+static int api_ShowCursor(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
+static int api_GetMenu(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    RETW(w ? w->menu : 0);
+    return 1;
+}
+static int api_CheckMenuItem(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_EnableMenuItem(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_WinHelp(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_DialogBox(Hlew *h, uint16_t *args) {
+    int r = ui_dialog_run(h, (uint16_t)args[0], PSEG(1), OFF(1), (uint16_t)args[3],
+                          PSEG(4), OFF(4));
+    if (r == -1) return 0;
+    RETW((uint16_t)r);
+    return 1;
+}
+static int api_EndDialog(Hlew *h, uint16_t *args) {
+    h->dlg_result = (int16_t)args[1];
+    h->dlg_done = 1;
+    RETW(1);
+    return 1;
+}
+static int api_GetFocus(Hlew *h, uint16_t *args) { (void)args; RETW(h->hwnd_active); return 1; }
+static int api_GetActiveWindow(Hlew *h, uint16_t *args) { (void)args; RETW(h->hwnd_active); return 1; }
+static int api_EnableWindow(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
+static int api_SendMessage(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    int16_t a[5];
+    if (!w || !w->wndproc_seg) { RETW(0); return 1; }
+    a[0] = (int16_t)args[0];
+    a[1] = (int16_t)args[1];
+    a[2] = (int16_t)args[2];
+    a[3] = (int16_t)(DW(3) >> 16);
+    a[4] = (int16_t)(DW(3) & 0xFFFF);
+    RETL(call_guest(h, w->wndproc_seg, w->wndproc_off, 10, a));
+    return 1;
+}
+
+/* --------------------------------------------------------------- registry */
+
+static const WinApi win16_api[] = {
+    /* GDI */
+    {"SetBkMode", 4, api_SetBkMode},
+    {"SetBkColor", 8, api_SetBkColor},
+    {"GetBkColor", 2, api_GetBkColor},
+    {"SetTextColor", 8, api_SetTextColor},
+    {"GetTextColor", 2, api_GetTextColor},
+    {"MoveTo", 6, api_MoveTo},
+    {"LineTo", 6, api_LineTo},
+    {"Ellipse", 10, api_Ellipse},
+    {"PatBlt", 14, api_PatBlt},
+    {"TextOut", 12, api_TextOut},
+    {"SelectObject", 4, api_SelectObject},
+    {"CreateBitmap", 12, api_CreateBitmap},
+    {"CreatePatternBrush", 2, api_CreatePatternBrush},
+    {"CreateSolidBrush", 4, api_CreateSolidBrush},
+    {"CreatePen", 8, api_CreatePen},
+    {"DeleteObject", 2, api_DeleteObject},
+    {"GetDeviceCaps", 4, api_GetDeviceCaps},
+    {"GetStockObject", 2, api_GetStockObject},
+    {"GetTextExtent", 8, api_GetTextExtent},
+    {"GetTextMetrics", 6, api_GetTextMetrics},
+    {"UnrealizeObject", 2, api_UnrealizeObject},
+    /* KERNEL */
+    {"InitTask", 0, api_InitTask},
+    {"WaitEvent", 2, api_WaitEvent},
+    {"LocalAlloc", 4, api_LocalAlloc},
+    {"LocalFree", 2, api_LocalFree},
+    {"LockSegment", 2, api_LockSegment},
+    {"UnlockSegment", 2, api_UnlockSegment},
+    {"GetModuleUsage", 2, api_GetModuleUsage},
+    {"MakeProcInstance", 6, api_MakeProcInstance},
+    {"GetInstanceData", 8, api_GetInstanceData},
+    {"lstrlen", 4, api_lstrlen},
+    /* USER */
+    {"InitApp", 0, api_InitApp},
+    {"GetMessage", 10, api_GetMessage},
+    {"PeekMessage", 12, api_PeekMessage},
+    {"PostMessage", 10, api_PostMessage},
+    {"PostQuitMessage", 2, api_PostQuitMessage},
+    {"TranslateMessage", 4, api_TranslateMessage},
+    {"DispatchMessage", 4, api_DispatchMessage},
+    {"RegisterClass", 4, api_RegisterClass},
+    {"CreateWindow", 30, api_CreateWindow},
+    {"ShowWindow", 4, api_ShowWindow},
+    {"UpdateWindow", 2, api_UpdateWindow},
+    {"BeginPaint", 6, api_BeginPaint},
+    {"EndPaint", 6, api_EndPaint},
+    {"GetDC", 2, api_GetDC},
+    {"ReleaseDC", 4, api_ReleaseDC},
+    {"GetClientRect", 6, api_GetClientRect},
+    {"ClientToScreen", 6, api_ClientToScreen},
+    {"DefWindowProc", 10, api_DefWindowProc},
+    {"MessageBox", 12, api_MessageBox},
+    {"SetWindowText", 6, api_SetWindowText},
+    {"IsIconic", 2, api_IsIconic},
+    {"SetCapture", 2, api_SetCapture},
+    {"ReleaseCapture", 0, api_ReleaseCapture},
+    {"SetFocus", 2, api_SetFocus},
+    {"GetFocus", 0, api_GetFocus},
+    {"GetActiveWindow", 0, api_GetActiveWindow},
+    {"EnableWindow", 4, api_EnableWindow},
+    {"SendMessage", 10, api_SendMessage},
+    {"SetTimer", 10, api_SetTimer},
+    {"KillTimer", 4, api_KillTimer},
+    {"GetKeyState", 2, api_GetKeyState},
+    {"GetSystemMetrics", 2, api_GetSystemMetrics},
+    {"LoadCursor", 6, api_LoadCursor},
+    {"LoadIcon", 6, api_LoadIcon},
+    {"LoadString", 10, api_LoadString},
+    {"LoadAccelerators", 6, api_LoadAccelerators},
+    {"TranslateAccelerator", 8, api_TranslateAccelerator},
+    {"SetCursor", 2, api_SetCursor},
+    {"SetCursorPos", 4, api_SetCursorPos},
+    {"ShowCursor", 2, api_ShowCursor},
+    {"GetMenu", 2, api_GetMenu},
+    {"CheckMenuItem", 6, api_CheckMenuItem},
+    {"EnableMenuItem", 6, api_EnableMenuItem},
+    {"WinHelp", 12, api_WinHelp},
+    {"DialogBox", 12, api_DialogBox},
+    {"EndDialog", 4, api_EndDialog},
+    {NULL, 0, NULL}
+};
+
+static const Win16Export *find_table(const char *module) {
+    if (!module) return NULL;
+    if (module[0] == 'K' || module[0] == 'k') return win16_kernel_ordinals;
+    if (module[0] == 'G' || module[0] == 'g') return win16_gdi_ordinals;
+    if (module[0] == 'U' || module[0] == 'u') return win16_user_ordinals;
+    return NULL;
+}
+
+const char *win16_name_for(const char *module, int ordinal) {
+    const Win16Export *tab = find_table(module);
+    int i;
+    if (!tab) return NULL;
+    for (i = 0; tab[i].name; i++) if (tab[i].ordinal == ordinal) return tab[i].name;
+    return NULL;
+}
+
+const WinApi *win16_lookup(const char *module, int ordinal) {
+    const char *name = win16_name_for(module, ordinal);
+    int i;
+    if (!name) return NULL;
+    for (i = 0; win16_api[i].name; i++)
+        if (strcmp(win16_api[i].name, name) == 0) return &win16_api[i];
+    return NULL;
+}
+
+void user_timers(Hlew *h) {
+    if (!h->timer_id) return;
+    if (h->clock_ms >= h->timer_next) {
+        ui_post(h, h->timer_hwnd, 0x0113, (uint16_t)h->timer_id, 0);
+        h->timer_next = h->clock_ms + (uint32_t)h->timer_elapse;
+    }
+}
