@@ -187,6 +187,9 @@ static int api_SelectObject(Hlew *h, uint16_t *args) {
             dc->pat = h->brush_pat[obj & 0x0F];
         } else if (obj >= 0x4000 && obj < 0x4010) {
             old = dc->brush;
+        } else if (obj >= 0x6000 && obj < 0x6010) {
+            old = dc->bmp ? (uint16_t)(0x6000 + dc->bmp - 1) : 0;
+            dc->bmp = (obj - 0x6000) + 1;
         }
     }
     RETW(old);
@@ -212,7 +215,7 @@ static int api_CreateBitmap(Hlew *h, uint16_t *args) {
             mem_copyout(h, PSEG(4), (uint16_t)(OFF(4) + i * stride),
                         h->bmp[id].bits + i * stride, stride);
     }
-    RETW((uint16_t)(0x4000 + id));
+    RETW((uint16_t)(0x6000 + id));
     return 1;
 }
 /* The brush keeps its own copy of the pattern bitmap: programs delete the
@@ -227,6 +230,7 @@ static int api_CreatePatternBrush(Hlew *h, uint16_t *args) {
     h->brush_pat[id] = 0;
     h->brush_color[id] = 0x008080u;
     if (hbmp >= 0x4000 && hbmp < 0x4010) src = hbmp & 0x0F;
+    else if (hbmp >= 0x6000 && hbmp < 0x6010) src = hbmp & 0x0F;
     if (src >= 0) for (dst = 0; dst < 16; dst++) if (!h->bmp[dst].w) break;
     if (src >= 0 && dst < 16 && h->bmp[src].w > 0 && h->bmp[src].bits) {
         GdiBmp *s = &h->bmp[src], *d = &h->bmp[dst];
@@ -263,6 +267,11 @@ static int api_CreatePen(Hlew *h, uint16_t *args) {
 }
 static int api_DeleteObject(Hlew *h, uint16_t *args) {
     uint16_t obj = (uint16_t)args[0];
+    if (obj >= 0x6000 && obj < 0x6010) {
+        int id = obj - 0x6000;
+        if (h->bmp[id].bits) free(h->bmp[id].bits);
+        memset(&h->bmp[id], 0, sizeof(GdiBmp));
+    }
     if (obj >= 0x4000 && obj < 0x4000 + 16) {
         int id = obj - 0x4000;
         if (h->bmp[id].bits) free(h->bmp[id].bits);
@@ -378,6 +387,133 @@ static int api_GetBkColor(Hlew *h, uint16_t *args) {
 static int api_GetTextColor(Hlew *h, uint16_t *args) {
     Dc *dc = ui_dc(h, (uint16_t)args[0]);
     RETL(dc ? dc->text_color : 0);
+    return 1;
+}
+
+/* A memory DC has no window: it draws into its selected bitmap, or into the
+ * screen when no bitmap is selected. Programs build a picture there and copy
+ * it to the window with BitBlt. */
+uint16_t ui_create_mem_dc(Hlew *h) {
+    int i;
+    for (i = 0; i < 8; i++) {
+        Dc *dc;
+        if (h->dc[i].used) continue;
+        dc = &h->dc[i];
+        memset(dc, 0, sizeof(*dc));
+        dc->used = 1;
+        dc->hdc = h->next_hdc++;
+        dc->hwnd = 0;
+        dc->ox = 0;
+        dc->oy = 0;
+        dc->clip.left = 0;
+        dc->clip.top = 0;
+        dc->clip.right = (int16_t)h->screen_w;
+        dc->clip.bottom = (int16_t)h->screen_h;
+        dc->text_color = 0x00000000u;
+        dc->bk_color = 0x00FFFFFFu;
+        dc->bk_mode = 2;
+        dc->brush = 0x3000;
+        dc->brush_color = 0xFFFFFFu;
+        dc->pen = 0x3100;
+        dc->pen_color = 0x000000u;
+        return dc->hdc;
+    }
+    return 0;
+}
+
+static int api_CreateCompatibleDC(Hlew *h, uint16_t *args) {
+    (void)args;
+    RETW(ui_create_mem_dc(h));
+    return 1;
+}
+static int api_DeleteDC(Hlew *h, uint16_t *args) {
+    ui_release_dc(h, (uint16_t)args[0]);
+    RETW(1);
+    return 1;
+}
+static int api_CreateCompatibleBitmap(Hlew *h, uint16_t *args) {
+    int w = W(1), hh = W(2), id;
+    size_t stride;
+    if (w <= 0 || hh <= 0 || w > 2048 || hh > 2048) { RETW(0); return 1; }
+    for (id = 0; id < 16; id++) if (!h->bmp[id].w) break;
+    if (id >= 16) { RETW(0); return 1; }
+    stride = (size_t)w * 4;
+    h->bmp[id].w = w;
+    h->bmp[id].h = hh;
+    h->bmp[id].bpp = 32;
+    h->bmp[id].stride = (int)stride;
+    h->bmp[id].topdown = 0;
+    h->bmp[id].bits = (uint8_t *)calloc(1, stride * (size_t)hh);
+    if (!h->bmp[id].bits) { memset(&h->bmp[id], 0, sizeof(GdiBmp)); RETW(0); return 1; }
+    RETW((uint16_t)(0x6000 + id));
+    return 1;
+}
+static int api_GetNearestColor(Hlew *h, uint16_t *args) {
+    (void)h;
+    RETL(DW(1) & 0xFFFFFFu);
+    return 1;
+}
+/* Copy a rectangle between two DCs. The common raster operations are
+ * supported; anything else falls back to a plain copy. */
+static int api_BitBlt(Hlew *h, uint16_t *args) {
+    Dc *dst = ui_dc(h, (uint16_t)args[0]);
+    Dc *src = ui_dc(h, (uint16_t)args[5]);
+    int x = SP(1), y = SP(2), cx = SP(3), cy = SP(4);
+    int sx = SP(6), sy = SP(7);
+    uint32_t rop = DW(8);
+    int i, j;
+
+    win16_log(h, "BitBlt dst=%04x %d,%d %dx%d src=%04x %d,%d rop=%08lx",
+              (uint16_t)args[0], x, y, cx, cy, (uint16_t)args[5], sx, sy,
+              (unsigned long)rop);
+    if (!dst) { RETW(0); return 1; }
+    if (cx < 0) { x += cx; cx = -cx; }
+    if (cy < 0) { y += cy; cy = -cy; }
+    if (cx > 2048) cx = 2048;
+    if (cy > 2048) cy = 2048;
+    for (j = 0; j < cy; j++) {
+        for (i = 0; i < cx; i++) {
+            uint32_t s = src ? gdi_dc_px(h, src, sx + i, sy + j) : 0xFFFFFFu;
+            uint32_t d = gdi_dc_px(h, dst, x + i, y + j);
+            uint32_t o;
+            switch (rop) {
+            case 0x00000042u: o = 0x000000u; break;              /* BLACKNESS */
+            case 0x00FF0062u: o = 0xFFFFFFu; break;              /* WHITENESS */
+            case 0x00550009u: o = ~d & 0xFFFFFFu; break;         /* DSTINVERT */
+            case 0x00330008u: o = ~s & 0xFFFFFFu; break;         /* NOTSRCCOPY */
+            case 0x008800C6u: o = s & d; break;                  /* SRCAND */
+            case 0x00EE0086u: o = s | d; break;                  /* SRCPAINT */
+            case 0x00F00021u: o = dst->brush_color; break;       /* PATCOPY */
+            default: o = s; break;                               /* SRCCOPY */
+            }
+            gdi_dc_put(h, dst, x + i, y + j, o);
+        }
+    }
+    RETW(1);
+    return 1;
+}
+static int api_FillRect(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint16_t br = (uint16_t)args[3];
+    int l = (int16_t)mem_r16(h, PSEG(1), OFF(1));
+    int t = (int16_t)mem_r16(h, PSEG(1), (uint16_t)(OFF(1) + 2));
+    int r = (int16_t)mem_r16(h, PSEG(1), (uint16_t)(OFF(1) + 4));
+    int b = (int16_t)mem_r16(h, PSEG(1), (uint16_t)(OFF(1) + 6));
+    uint32_t col = 0xFFFFFFu;
+    if (br >= 0x2000 && br < 0x2010) col = h->brush_color[br & 0x0F];
+    else if (br >= 0x3000 && br < 0x3008) col = h->brush_color[br - 0x3000];
+    if (dc) gdi_fill(h, dc, l, t, r, b, col);
+    RETW(1);
+    return 1;
+}
+static int api_GetProcAddress(Hlew *h, uint16_t *args) {
+    (void)h; (void)args;
+    RETL(0);
+    return 1;
+}
+static int api_GetPrivateProfileInt(Hlew *h, uint16_t *args) {
+    (void)h;
+    RETW(W(4));
     return 1;
 }
 
@@ -592,6 +728,14 @@ static int api_ShowWindow(Hlew *h, uint16_t *args) {
             w->visible = 1;
             erase_client(h, w, w->bg);
             h->hwnd_active = w->hwnd;
+            /* Windows activates the window and sends WM_SIZE when it appears;
+             * programs compute their layout from the client size here. */
+            ui_post(h, w->hwnd, 0x0006, 1, 0);
+            ui_post(h, w->hwnd, 0x0005, 0,
+                    (int32_t)(((uint32_t)(uint16_t)(w->client.bottom - w->client.top) << 16) |
+                              (uint16_t)(w->client.right - w->client.left)));
+            /* The size change invalidates the client, so a paint follows. */
+            ui_post(h, w->hwnd, 0x000F, 0, 0);
             /* Windows only invalidates here; UpdateWindow sends WM_PAINT. */
         }
         ui_compose(h);
@@ -990,6 +1134,11 @@ static const WinApi win16_api[] = {
     {"GetTextExtent", 8, api_GetTextExtent},
     {"GetTextMetrics", 6, api_GetTextMetrics},
     {"UnrealizeObject", 2, api_UnrealizeObject},
+    {"CreateCompatibleDC", 2, api_CreateCompatibleDC},
+    {"CreateCompatibleBitmap", 6, api_CreateCompatibleBitmap},
+    {"DeleteDC", 2, api_DeleteDC},
+    {"BitBlt", 20, api_BitBlt},
+    {"GetNearestColor", 6, api_GetNearestColor},
     /* KERNEL */
     {"InitTask", 0, api_InitTask},
     {"WaitEvent", 2, api_WaitEvent},
@@ -1001,6 +1150,8 @@ static const WinApi win16_api[] = {
     {"MakeProcInstance", 6, api_MakeProcInstance},
     {"GetInstanceData", 8, api_GetInstanceData},
     {"lstrlen", 4, api_lstrlen},
+    {"GetProcAddress", 6, api_GetProcAddress},
+    {"GetPrivateProfileInt", 14, api_GetPrivateProfileInt},
     /* USER */
     {"InitApp", 0, api_InitApp},
     {"GetMessage", 10, api_GetMessage},
@@ -1019,6 +1170,7 @@ static const WinApi win16_api[] = {
     {"ReleaseDC", 4, api_ReleaseDC},
     {"GetClientRect", 6, api_GetClientRect},
     {"ClientToScreen", 6, api_ClientToScreen},
+    {"FillRect", 8, api_FillRect},
     {"DefWindowProc", 10, api_DefWindowProc},
     {"MessageBox", 12, api_MessageBox},
     {"SetWindowText", 6, api_SetWindowText},
