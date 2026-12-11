@@ -899,7 +899,13 @@ int cpu_step(Hlew *h) {
             set_rm16(h, &m, r);
             break;
         }
-        case 2: { /* call far r/m */
+        case 2: { /* call near r/m */
+            uint16_t off = get_rm16(h, &m);
+            cpu_push(h, h->ip);
+            h->ip = off;
+            break;
+        }
+        case 3: { /* call far r/m: offset then segment in memory */
             uint16_t off = get_rm16(h, &m);
             uint16_t seg = mem_r16(h, m.seg, (uint16_t)(m.is_reg ? 0 : m.addr + 2));
             cpu_push(h, h->cs);
@@ -908,22 +914,16 @@ int cpu_step(Hlew *h) {
             if (!m.is_reg) h->cs = seg;
             break;
         }
-        case 3: { /* call near r/m */
-            uint16_t off = get_rm16(h, &m);
-            cpu_push(h, h->ip);
-            h->ip = off;
+        case 4: /* jmp near r/m */
+            h->ip = get_rm16(h, &m);
             break;
-        }
-        case 4: { /* jmp far r/m */
+        case 5: { /* jmp far r/m */
             uint16_t off = get_rm16(h, &m);
             uint16_t seg = mem_r16(h, m.seg, (uint16_t)(m.is_reg ? 0 : m.addr + 2));
             h->ip = off;
             if (!m.is_reg) h->cs = seg;
             break;
         }
-        case 5: /* jmp near r/m */
-            h->ip = get_rm16(h, &m);
-            break;
         default: /* push r/m16 */
             cpu_push(h, get_rm16(h, &m));
             break;
