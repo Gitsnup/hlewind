@@ -58,7 +58,7 @@ static void patch_chain(Hlew *h, NeSeg *s, int type, uint16_t addr,
 }
 
 int ne_load(Hlew *h, const uint8_t *image, size_t size) {
-    size_t ne, reloc_size;
+    size_t ne;
     uint16_t entry_ip, entry_cs, entry_sp, entry_ss;
     int segcount, modcount, sectorshift, segtab, modreftab, impnames, restab;
     int autodata, heap, stack;

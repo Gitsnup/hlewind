@@ -354,13 +354,17 @@ void ui_compose(Hlew *h) {
     if (h->clear_desktop) {
         fill(h, 0, 0, h->screen_w, h->screen_h, COL_DESKTOP);
         h->clear_desktop = 0;
+        /* Clearing the desktop also erases the client areas, so put the class
+         * background back. The program paints on top from its WM_PAINT. */
+        for (i = 0; i < h->nwin; i++) {
+            Hwnd *w = &h->win[i];
+            if (!w->visible) continue;
+            fill(h, w->client.left, w->client.top, w->client.right, w->client.bottom, w->bg);
+        }
     }
     for (i = 0; i < h->nwin; i++) {
         Hwnd *w = &h->win[i];
         if (!w->visible) continue;
-        /* The client is erased once, when the window is shown; a compose must
-         * never paint over what the program drew there. */
-        w->needs_bg = 0;
         if (w->is_dialog) {
             rect3d(h, w->x, w->y, w->x + w->cx, w->y + w->cy);
             fill(h, w->x + 2, w->y + 2, w->x + w->cx - 2, w->y + 2 + CAPTION_H, COL_TITLE_A);
