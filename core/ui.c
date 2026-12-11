@@ -9,6 +9,7 @@
 
 #define FRAME_W 3
 #define CAPTION_H 18
+#define MENU_H 18
 
 #define COL_DESKTOP 0x008080u
 #define COL_FRAME   0xC0C0C0u
@@ -21,6 +22,8 @@ typedef struct {
     char name[32];
     uint16_t seg, off;
     uint32_t bg;
+    char menu_name[32];     /* menu named in the class, empty = none */
+    int menu_id;            /* MAKEINTRESOURCE id of the class menu, 0 = none */
 } WinClass;
 
 static WinClass classes[8];
@@ -61,19 +64,32 @@ static void fill(Hlew *h, int x0, int y0, int x1, int y1, uint32_t c) {
 static void hline(Hlew *h, int x0, int x1, int y, uint32_t c) { fill(h, x0, y, x1 + 1, y + 1, c); }
 static void vline(Hlew *h, int x, int y0, int y1, uint32_t c) { fill(h, x, y0, x + 1, y1 + 1, c); }
 
-static void text_raw(Hlew *h, int x, int y, const char *s, uint32_t color, int bold) {
+static void glyph(Hlew *h, int x, int y, int ch, uint32_t color, int bold) {
     const unsigned char *font = bold ? hlew_font8x16_bold : hlew_font8x16;
-    for (; *s; s++, x += 8) {
-        const unsigned char *g;
-        int row, col;
-        int ch = (unsigned char)*s;
-        if (ch < 32 || ch > 127) ch = 63;
-        g = font + (ch - 32) * 16;
-        for (row = 0; row < 16; row++) {
-            unsigned char bits = g[row];
-            for (col = 0; col < 8; col++)
-                if (bits & (0x80 >> col)) px(h, x + col, y + row, color);
-        }
+    const unsigned char *g;
+    int row, col;
+    if (ch < 32 || ch > 127) ch = 63;
+    g = font + (ch - 32) * 16;
+    for (row = 0; row < 16; row++) {
+        unsigned char bits = g[row];
+        for (col = 0; col < 8; col++)
+            if (bits & (0x80 >> col)) px(h, x + col, y + row, color);
+    }
+}
+static void text_raw(Hlew *h, int x, int y, const char *s, uint32_t color, int bold) {
+    for (; *s; s++, x += 8) glyph(h, x, y, (unsigned char)*s, color, bold);
+}
+/* Menu text carries a mnemonic after '&'; draw the text without it. */
+static int amp_len(const char *s) {
+    int n = 0;
+    for (; *s; s++) if (*s != '&') n++;
+    return n * 8;
+}
+static void amp_text(Hlew *h, int x, int y, const char *s, uint32_t color) {
+    for (; *s; s++) {
+        if (*s == '&') continue;
+        glyph(h, x, y, (unsigned char)*s, color, 0);
+        x += 8;
     }
 }
 static int text_w(const char *s, int bold) {
@@ -82,6 +98,8 @@ static int text_w(const char *s, int bold) {
     while (*s++) n++;
     return n * 8;
 }
+
+static void draw_message(Hlew *h);
 
 static void rect3d(Hlew *h, int x0, int y0, int x1, int y1) {
     fill(h, x0, y0, x1, y1, COL_FRAME);
@@ -99,6 +117,8 @@ void ui_init(Hlew *h) {
     h->dirty = 1;
     h->nwin = 0;
     nclasses = 0;
+    h->menu_top = -1;
+    h->menu_hwnd = 0;
 }
 
 Hwnd *ui_find(Hlew *h, uint16_t hwnd) {
@@ -107,15 +127,32 @@ Hwnd *ui_find(Hlew *h, uint16_t hwnd) {
     return NULL;
 }
 
-int ui_register_class(Hlew *h, const char *name, uint16_t seg, uint16_t off, uint32_t bg) {
+int ui_register_class(Hlew *h, const char *name, uint16_t seg, uint16_t off, uint32_t bg,
+                      const char *menu_name, int menu_id) {
     (void)h;
     if (nclasses >= 8) return 0;
+    memset(&classes[nclasses], 0, sizeof(classes[0]));
     strncpy(classes[nclasses].name, name, sizeof(classes[0].name) - 1);
     classes[nclasses].seg = seg;
     classes[nclasses].off = off;
     classes[nclasses].bg = bg;
+    if (menu_name && menu_name[0]) strncpy(classes[nclasses].menu_name, menu_name,
+                                           sizeof(classes[0].menu_name) - 1);
+    else if (menu_id) classes[nclasses].menu_id = menu_id;
     nclasses++;
     return 1;
+}
+
+/* The class menu name is picked up here so CreateWindow can attach a bar. */
+uint16_t ui_class_menu(Hlew *h, const char *cls) {
+    int i;
+    for (i = nclasses - 1; i >= 0; i--) {
+        if (!ci_equal(classes[i].name, cls)) continue;
+        if (classes[i].menu_name[0]) return ui_load_menu(h, 0, classes[i].menu_name);
+        if (classes[i].menu_id) return ui_load_menu(h, classes[i].menu_id, NULL);
+        return 0;
+    }
+    return 0;
 }
 
 int ui_find_class(Hlew *h, const char *name, uint16_t *seg, uint16_t *off) {
@@ -150,6 +187,7 @@ static void frame_metrics(Hlew *h, Hwnd *w) {
     uint32_t st = w->style;
     int border = (st & 0x00C00000u) ? FRAME_W : ((st & 0x00800000u) ? 1 : 0);
     int cap = (st & 0x00C00000u) ? CAPTION_H : 0;
+    if (w->menu_data) cap += MENU_H;
     (void)h;
     if (cx < 16) cx = 16;
     if (cy < 16) cy = 16;
@@ -157,6 +195,270 @@ static void frame_metrics(Hlew *h, Hwnd *w) {
     w->client.top = (int16_t)(w->y + cap);
     w->client.right = (int16_t)(w->x + cx - border);
     w->client.bottom = (int16_t)(w->y + cy - border);
+}
+
+/* ------------------------------------------------------------------ menus */
+
+static int menu_str(const uint8_t *r, int len, int p, char *out, int cap) {
+    int i = 0;
+    while (p < len && r[p]) {
+        if (i < cap - 1) out[i++] = (char)r[p];
+        p++;
+    }
+    out[i] = 0;
+    return p + 1;
+}
+
+static void copy_text(char *dst, size_t cap, const char *src) {
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static int menu_add_top(Menu *m, const char *text) {
+    int i;
+    if (m->ntop >= 8) return -1;
+    i = m->ntop++;
+    copy_text(m->top[i].text, sizeof(m->top[i].text), text);
+    m->top[i].first = m->nitems;
+    m->top[i].count = 0;
+    m->top[i].x = 0;
+    m->top[i].w = 0;
+    return i;
+}
+
+static void menu_add_item(Menu *m, int top, uint16_t id, uint16_t flags, const char *text) {
+    if (top < 0 || top >= m->ntop || m->nitems >= 96) return;
+    m->item[m->nitems].id = id;
+    m->item[m->nitems].flags = flags;
+    copy_text(m->item[m->nitems].text, sizeof(m->item[m->nitems].text), text);
+    m->nitems++;
+    m->top[top].count++;
+}
+
+/* Each item is [flags word][id word][text]; a popup may hold the offset of its
+ * own list, or the list may follow the title directly (old resource
+ * compilers wrote it that way). MF_END closes the list of one popup. */
+static int menu_parse(Hlew *h, Menu *m, const uint8_t *r, int len, int p, int top, int depth) {
+    int guard = 0;
+    (void)h;
+    if (depth > 2) return len;
+    while (p + 2 <= len && guard++ < 128) {
+        uint16_t flags = (uint16_t)(r[p] | (r[p + 1] << 8));
+        char text[48];
+        p += 2;
+        if (flags & 0x0010) {            /* popup */
+            int off = -1, t;
+            if (p + 2 <= len) {
+                int v = r[p] | (r[p + 1] << 8);
+                if (v >= 6 && v + 4 <= len) off = v;
+            }
+            if (off >= 0) p += 2;
+            p = menu_str(r, len, p, text, sizeof(text));
+            t = (top >= 0) ? top : menu_add_top(m, text);
+            if (t < 0) return len;
+            if (off >= 0) {
+                int np = off;
+                if (np + 4 <= len && r[np] == 0 && r[np + 1] == 0 &&
+                    r[np + 2] == 0 && r[np + 3] == 0) np += 4;
+                p = menu_parse(h, m, r, len, np, t, depth + 1);
+            } else {
+                p = menu_parse(h, m, r, len, p, t, depth + 1);
+            }
+        } else {
+            int id;
+            if (p + 2 > len) return len;
+            id = r[p] | (r[p + 1] << 8);
+            p += 2;
+            p = menu_str(r, len, p, text, sizeof(text));
+            menu_add_item(m, top, (uint16_t)id, flags, text);
+        }
+        if (flags & 0x0080) return p;    /* MF_END */
+    }
+    return p;
+}
+
+uint16_t ui_load_menu(Hlew *h, int name_id, const char *name) {
+    const uint8_t *r;
+    int len = 0, i;
+    Menu *m;
+
+    for (i = 0; i < (int)(sizeof(h->menus) / sizeof(h->menus[0])); i++)
+        if (!h->menus[i].used) break;
+    if (i >= (int)(sizeof(h->menus) / sizeof(h->menus[0]))) return 0;
+    r = ne_resource(h, 4 /* RT_MENU */, name_id, name, &len);
+    if (!r || len < 8) return 0;
+    m = &h->menus[i];
+    memset(m, 0, sizeof(*m));
+    m->used = 1;
+    menu_parse(h, m, r, len, 4, -1, 0);
+    if (!m->ntop) {
+        m->used = 0;
+        return 0;
+    }
+    win16_log(h, "LoadMenu -> %d popups", m->ntop);
+    return (uint16_t)(0x5000 + i);
+}
+
+Menu *ui_menu(Hlew *h, uint16_t handle) {
+    int i;
+    if (handle < 0x5000) return NULL;
+    i = handle - 0x5000;
+    if (i >= (int)(sizeof(h->menus) / sizeof(h->menus[0]))) return NULL;
+    return h->menus[i].used ? &h->menus[i] : NULL;
+}
+
+void ui_set_window_menu(Hlew *h, Hwnd *w, uint16_t handle) {
+    if (!w) return;
+    w->menu = handle;
+    w->menu_data = ui_menu(h, handle);
+    frame_metrics(h, w);
+    h->clear_desktop = 1;
+    if (w->visible) fill(h, w->client.left, w->client.top, w->client.right, w->client.bottom, w->bg);
+    ui_compose(h);
+}
+
+static void menu_bar(Hlew *h, Hwnd *w) {
+    Menu *m = w->menu_data;
+    int y = w->y + FRAME_W + CAPTION_H;
+    int x = w->x + FRAME_W;
+    int i;
+    fill(h, x, y, w->x + w->cx - FRAME_W, y + MENU_H, COL_FRAME);
+    for (i = 0; i < m->ntop; i++) {
+        int tw = amp_len(m->top[i].text) + 12;
+        m->top[i].x = x;
+        m->top[i].w = tw;
+        if (h->menu_hwnd == w->hwnd && h->menu_top == i) {
+            fill(h, x, y, x + tw, y + MENU_H - 2, COL_TITLE_A);
+            amp_text(h, x + 6, y + 1, m->top[i].text, COL_TITLE_TX);
+        } else {
+            amp_text(h, x + 6, y + 1, m->top[i].text, 0x000000u);
+        }
+        x += tw;
+    }
+    hline(h, x, w->x + w->cx - FRAME_W - 1, y + MENU_H - 1, COL_DARK);
+}
+
+static void menu_popup_geom(Hlew *h, Hwnd *w, Menu *m, int *px, int *py, int *pw, int *ph) {
+    int i, wid = 48, hgt = 4;
+    for (i = 0; i < m->top[h->menu_top].count; i++) {
+        const MenuItem *it = &m->item[m->top[h->menu_top].first + i];
+        int tw = amp_len(it->text) + 40;
+        if (tw > wid) wid = tw;
+        hgt += it->text[0] ? 17 : 7;
+    }
+    *px = m->top[h->menu_top].x - 2;
+    *py = w->y + FRAME_W + CAPTION_H + MENU_H;
+    *pw = wid;
+    *ph = hgt;
+}
+
+static void menu_popup_draw(Hlew *h) {
+    Hwnd *w = ui_find(h, h->menu_hwnd);
+    Menu *m;
+    int x, y, pw, ph, i, row;
+    if (!w || !w->menu_data) return;
+    if (h->menu_top < 0 || h->menu_top >= w->menu_data->ntop) return;
+    m = w->menu_data;
+    menu_popup_geom(h, w, m, &x, &y, &pw, &ph);
+    if (x + pw > h->screen_w) x = h->screen_w - pw;
+    if (x < 0) x = 0;
+    rect3d(h, x, y, x + pw, y + ph);
+    fill(h, x + 2, y + 2, x + pw - 2, y + ph - 2, 0xFFFFFFu);
+    row = y + 2;
+    for (i = 0; i < m->top[h->menu_top].count; i++) {
+        const MenuItem *it = &m->item[m->top[h->menu_top].first + i];
+        if (!it->text[0]) {
+            hline(h, x + 5, x + pw - 6, row + 3, COL_DARK);
+            row += 7;
+            continue;
+        }
+        if (h->menu_hover == i) {
+            fill(h, x + 2, row, x + pw - 2, row + 17, COL_TITLE_A);
+            amp_text(h, x + 8, row, it->text, COL_TITLE_TX);
+        } else {
+            amp_text(h, x + 8, row, it->text, 0x000000u);
+        }
+        row += 17;
+    }
+}
+
+static int menu_popup_hit(Hlew *h, Hwnd *w, Menu *m, int x, int y) {
+    int x0, y0, pw, ph, i, row;
+    if (h->menu_top < 0 || h->menu_top >= m->ntop) return -1;
+    menu_popup_geom(h, w, m, &x0, &y0, &pw, &ph);
+    if (x < x0 || x >= x0 + pw || y < y0 || y >= y0 + ph) return -1;
+    row = y0 + 2;
+    for (i = 0; i < m->top[h->menu_top].count; i++) {
+        const MenuItem *it = &m->item[m->top[h->menu_top].first + i];
+        int hgt = it->text[0] ? 17 : 7;
+        if (y >= row && y < row + hgt) return it->text[0] ? i : -2;
+        row += hgt;
+    }
+    return -1;
+}
+
+/* The popup and the message box cover the client, and the client belongs to
+ * the program. Ask it to paint again so the covered pixels go away. */
+static void repaint_all(Hlew *h) {
+    int i;
+    h->clear_desktop = 1;
+    for (i = 0; i < h->nwin; i++) {
+        if (!h->win[i].visible) continue;
+        h->win[i].needs_bg = 1;
+        ui_post(h, h->win[i].hwnd, 0x000F, 0, 0);
+    }
+    ui_compose(h);
+}
+
+void ui_menu_close(Hlew *h) {
+    if (h->menu_top >= 0 || h->menu_hwnd) {
+        h->menu_hwnd = 0;
+        h->menu_top = -1;
+        h->menu_hover = -1;
+        repaint_all(h);
+    }
+}
+
+/* Opens or selects a menu with a press. Returns 1 when the press belongs to
+ * the menu, so the program does not get it. */
+int ui_menu_click(Hlew *h, int x, int y, int buttons) {
+    int i;
+    if (!(buttons & 1)) return 0;
+    if (h->menu_hwnd) {
+        Hwnd *w = ui_find(h, h->menu_hwnd);
+        if (w && w->menu_data) {
+            Menu *m = w->menu_data;
+            int idx = menu_popup_hit(h, w, m, x, y);
+            if (idx >= 0) {
+                uint16_t id = m->item[m->top[h->menu_top].first + idx].id;
+                win16_log(h, "menu command %d to %04x", id, w->hwnd);
+                ui_post(h, w->hwnd, 0x0111, id, 0);
+            }
+        }
+        ui_menu_close(h);
+        return 1;
+    }
+    for (i = h->nwin - 1; i >= 0; i--) {
+        Hwnd *w = &h->win[i];
+        int bar_y, j;
+        if (!w->visible || !w->menu_data) continue;
+        bar_y = w->y + FRAME_W + CAPTION_H;
+        if (y < bar_y || y >= bar_y + MENU_H) continue;
+        for (j = 0; j < w->menu_data->ntop; j++) {
+            int tx = w->menu_data->top[j].x;
+            if (x >= tx && x < tx + w->menu_data->top[j].w) {
+                h->menu_hwnd = w->hwnd;
+                h->menu_top = j;
+                h->menu_hover = -1;
+                h->hwnd_active = w->hwnd;
+                ui_compose(h);
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 uint16_t ui_create_window(Hlew *h, uint16_t parent, const char *cls, const char *title,
@@ -373,16 +675,13 @@ void ui_compose(Hlew *h) {
             draw_controls(h, w);
         } else if (w->style & 0x00C00000u) {
             draw_caption(h, w, h->hwnd_active == w->hwnd || h->nwin == 1);
+            if (w->menu_data) menu_bar(h, w);
         } else if (w->style & 0x00800000u) {
             draw_frame(h, w);
         }
     }
-    if (h->mbox_active) {
-        int x = h->mbox_x, y = h->mbox_y, cx = h->mbox_w, cy = h->mbox_h;
-        rect3d(h, x, y, x + cx, y + cy);
-        fill(h, x, y, x + cx, y + CAPTION_H, COL_TITLE_A);
-        text_raw(h, x + 6, y + 2, "HLEWind", COL_TITLE_TX, 1);
-    }
+    if (h->mbox_active) draw_message(h);
+    if (h->menu_hwnd) menu_popup_draw(h);
     h->dirty = 1;
 }
 
@@ -418,6 +717,12 @@ void hlew_mouse(Hlew *h, int x, int y, int buttons) {
         if (h->mouse_btn != buttons && !(buttons & 1)) {
             /* released: accept */
         }
+        h->mouse_btn = buttons;
+        h->state = 1;
+        return;
+    }
+
+    if (ui_menu_click(h, x, y, buttons)) {
         h->mouse_btn = buttons;
         h->state = 1;
         return;
@@ -504,24 +809,90 @@ void ui_add_control(Hlew *h, uint16_t parent, int cls, int x, int y, int cx, int
 
 /* ----------------------------------------------------------------- dialogs */
 
-void ui_show_message(Hlew *h, const char *text, const char *caption) {
-    int w = 320, hh = 120;
-    int x = (h->screen_w - w) / 2, y = (h->screen_h - hh) / 2;
-    h->mbox_x = x; h->mbox_y = y; h->mbox_w = w; h->mbox_h = hh;
-    h->mbox_active = 1;
-    ui_compose(h);
+/* One line of message text, cut to the width of the box. */
+static void message_line(Hlew *h, int x, int y, const char *s, int cols) {
+    char line[80];
+    int i = 0;
+    while (*s && (unsigned char)*s >= 32 && i < cols && i < (int)sizeof(line) - 1) line[i++] = *s++;
+    line[i] = 0;
+    text_raw(h, x, y, line, 0x000000u, 0);
+}
+
+/* Word wrap; counts the lines when h is NULL, draws them otherwise. */
+static int wrapped(Hlew *h, int x, int y, const char *s, int cols, int draw) {
+    char line[96], word[64];
+    int li = 0, row = 0;
+    line[0] = 0;
+    while (*s) {
+        int wl = 0, k;
+        if (*s == '\n') {
+            s++;
+            if (draw) text_raw(h, x, y + row * 18, line, 0x000000u, 0);
+            row++;
+            li = 0;
+            line[0] = 0;
+            continue;
+        }
+        while (*s == ' ') s++;
+        while (s[wl] && s[wl] != ' ' && s[wl] != '\n' && wl < (int)sizeof(word) - 1)
+            word[wl] = s[wl], wl++;
+        s += wl;
+        if (!wl) { if (*s) s++; continue; }
+        if (li && li + 1 + wl > cols) {
+            if (draw) text_raw(h, x, y + row * 18, line, 0x000000u, 0);
+            row++;
+            li = 0;
+            line[0] = 0;
+        }
+        if (li && li < (int)sizeof(line) - 1) line[li++] = ' ';
+        for (k = 0; k < wl && li < (int)sizeof(line) - 1; k++) line[li++] = word[k];
+        line[li] = 0;
+    }
+    if (li || row == 0) {
+        if (draw) text_raw(h, x, y + row * 18, line, 0x000000u, 0);
+        row++;
+    }
+    return row;
+}
+
+/* The box is drawn from the stored text on every compose, so a program that
+ * repaints its client does not wipe it. */
+static void draw_message(Hlew *h) {
+    int x = h->mbox_x, y = h->mbox_y, w = h->mbox_w, hh = h->mbox_h;
+    int cols = (w - 32) / 8;
     rect3d(h, x, y, x + w, y + hh);
     fill(h, x, y, x + w, y + CAPTION_H, COL_TITLE_A);
-    text_raw(h, x + 6, y + 2, caption, COL_TITLE_TX, 1);
+    message_line(h, x + 6, y + 2, h->mbox_cap, (w - 12) / 8);
     fill(h, x + 4, y + CAPTION_H + 4, x + w - 4, y + hh - 4, COL_FRAME);
-    text_raw(h, x + 16, y + 40, text, 0x000000u, 0);
-    rect3d(h, x + w / 2 - 30, y + hh - 34, x + w / 2 + 30, y + hh - 10);
-    text_raw(h, x + w / 2 - 12, y + hh - 30, "OK", 0x000000u, 0);
+    wrapped(h, x + 12, y + 26, h->mbox_text, cols, 1);
+    rect3d(h, x + w / 2 - 30, y + hh - 30, x + w / 2 + 30, y + hh - 8);
+    text_raw(h, x + w / 2 - 12, y + hh - 26, "OK", 0x000000u, 0);
+}
+
+void ui_show_message(Hlew *h, const char *text, const char *caption) {
+    int lines, w = 320, hh, x, y, cols;
+    size_t n;
+
+    if (w > h->screen_w - 20) w = h->screen_w - 20;
+    cols = (w - 32) / 8;
+    lines = wrapped(NULL, 0, 0, text, cols, 0);
+    hh = 40 + lines * 18 + 30;
+    if (hh > h->screen_h - 20) hh = h->screen_h - 20;
+    x = (h->screen_w - w) / 2;
+    y = (h->screen_h - hh) / 2;
+    h->mbox_x = x; h->mbox_y = y; h->mbox_w = w; h->mbox_h = hh;
+    n = strlen(text);
+    if (n >= sizeof(h->mbox_text)) n = sizeof(h->mbox_text) - 1;
+    memcpy(h->mbox_text, text, n);
+    h->mbox_text[n] = 0;
+    copy_text(h->mbox_cap, sizeof(h->mbox_cap), caption);
+    h->mbox_active = 1;
+    ui_compose(h);
 }
 
 void ui_close_message(Hlew *h) {
     h->mbox_active = 0;
-    ui_compose(h);
+    repaint_all(h);
 }
 
 /* Minimal DLGTEMPLATE reader: style, cdit, x, y, cx, cy then items. */
