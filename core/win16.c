@@ -106,9 +106,11 @@ static int api_Ellipse(Hlew *h, uint16_t *args) {
         cx = l + rx; cy = t + ry;
         for (y = t; y < b; y++) {
             int dy = y - cy;
+            int span = (int)(rx * (1.0 - (double)(dy * dy) / (double)(ry * ry)) * 1.0);
             int dx = 0;
             /* integer approximation of the ellipse half width */
             while (dx * dx * ry * ry + dy * dy * rx * rx <= (long)rx * rx * ry * ry && dx <= rx) dx++;
+            (void)span;
             gdi_fill(h, dc, cx - dx + 1, y, cx + dx, y + 1, dc->brush_color);
         }
         /* outline */
@@ -191,6 +193,7 @@ static int api_SelectObject(Hlew *h, uint16_t *args) {
     return 1;
 }
 static int api_CreateBitmap(Hlew *h, uint16_t *args) {
+    win16_log(h, "CreateBitmap w=%d h=%d planes=%d bits=%d lp=%04x:%04x", W(0), W(1), W(2), W(3), PSEG(4), OFF(4));
     int w = W(0), hh = W(1), planes = W(2), bpp = W(3);
     int stride, i, id;
     (void)planes;
@@ -212,14 +215,30 @@ static int api_CreateBitmap(Hlew *h, uint16_t *args) {
     RETW((uint16_t)(0x4000 + id));
     return 1;
 }
+/* The brush keeps its own copy of the pattern bitmap: programs delete the
+ * bitmap right after CreatePatternBrush. */
 static int api_CreatePatternBrush(Hlew *h, uint16_t *args) {
     uint16_t hbmp = (uint16_t)args[0];
-    int id;
+    win16_log(h, "CreatePatternBrush bmp=%04x", hbmp);
+    int id, src = -1, dst = -1;
     for (id = 0; id < 16; id++) if (!h->brush_used[id]) break;
     if (id >= 16) { RETW(0); return 1; }
     h->brush_used[id] = 1;
-    h->brush_pat[id] = (int)(hbmp & 0x0F) + 1;
+    h->brush_pat[id] = 0;
     h->brush_color[id] = 0x008080u;
+    if (hbmp >= 0x4000 && hbmp < 0x4010) src = hbmp & 0x0F;
+    if (src >= 0) for (dst = 0; dst < 16; dst++) if (!h->bmp[dst].w) break;
+    if (src >= 0 && dst < 16 && h->bmp[src].w > 0 && h->bmp[src].bits) {
+        GdiBmp *s = &h->bmp[src], *d = &h->bmp[dst];
+        *d = *s;
+        d->bits = (uint8_t *)malloc((size_t)(s->stride * s->h));
+        if (d->bits) {
+            memcpy(d->bits, s->bits, (size_t)(s->stride * s->h));
+            h->brush_pat[id] = dst + 1;
+        } else {
+            memset(d, 0, sizeof(*d));
+        }
+    }
     RETW((uint16_t)(0x2000 + id));
     return 1;
 }
@@ -249,7 +268,16 @@ static int api_DeleteObject(Hlew *h, uint16_t *args) {
         if (h->bmp[id].bits) free(h->bmp[id].bits);
         memset(&h->bmp[id], 0, sizeof(GdiBmp));
     }
-    if (obj >= 0x2000 && obj < 0x2010) h->brush_used[obj - 0x2000] = 0;
+    if (obj >= 0x2000 && obj < 0x2010) {
+        int id = obj - 0x2000;
+        if (h->brush_pat[id] > 0 && h->brush_pat[id] <= 16) {
+            GdiBmp *b = &h->bmp[h->brush_pat[id] - 1];
+            if (b->bits) free(b->bits);
+            memset(b, 0, sizeof(*b));
+        }
+        h->brush_pat[id] = 0;
+        h->brush_used[id] = 0;
+    }
     RETW(1);
     return 1;
 }
@@ -281,6 +309,7 @@ static int api_GetDeviceCaps(Hlew *h, uint16_t *args) {
 }
 static int api_GetStockObject(Hlew *h, uint16_t *args) {
     int idx = W(0);
+    win16_log(h, "GetStockObject idx=%d -> %04x", idx, (uint16_t)(0x3000 + idx));
     if (idx >= 0 && idx < 6) {
         static const uint32_t brushes[6] = {0xFFFFFF, 0xC0C0C0, 0x808080, 0x404040, 0x000000, 0xFFFFFF};
         h->brush_color[idx] = brushes[idx];
@@ -309,14 +338,34 @@ static int api_GetTextExtent(Hlew *h, uint16_t *args) {
     RETL((uint32_t)(((uint32_t)16 << 16) | (uint32_t)(uint16_t)w));
     return 1;
 }
+/* TEXTMETRIC is 32 bytes in Windows 3.1: 11 words followed by nine bytes.
+ * Do not write more than that: programs size their buffer to this struct and
+ * a longer write lands on the caller's stack frame. */
 static int api_GetTextMetrics(Hlew *h, uint16_t *args) {
-    uint16_t tm[19];
+    uint8_t tm[32];
     memset(tm, 0, sizeof(tm));
-    tm[0] = 16; tm[1] = 12; tm[2] = 4; tm[3] = 2; tm[4] = 0;
-    tm[5] = 8; tm[6] = 8; tm[7] = 400; tm[8] = 0;
-    tm[11] = 32; tm[12] = 127; tm[13] = 127; tm[14] = 32;
-    tm[15] = 0x31; tm[16] = 0;
-    mem_copyin(h, PSEG(1), OFF(1), tm, 38);
+    tm[0] = 16;                 /* tmHeight */
+    tm[2] = 12;                 /* tmAscent */
+    tm[4] = 4;                  /* tmDescent */
+    tm[6] = 0;                  /* tmInternalLeading */
+    tm[8] = 0;                  /* tmExternalLeading */
+    tm[10] = 8;                 /* tmAveCharWidth */
+    tm[12] = 8;                 /* tmMaxCharWidth */
+    tm[14] = 400 & 0xFF;        /* tmWeight = 400 */
+    tm[15] = (400 >> 8) & 0xFF;
+    tm[16] = 0;                 /* tmOverhang */
+    tm[18] = 96;                /* tmDigitizedAspectX */
+    tm[20] = 96;                /* tmDigitizedAspectY */
+    tm[22] = 32;                /* tmFirstChar */
+    tm[23] = 127;               /* tmLastChar */
+    tm[24] = 127;               /* tmDefaultChar */
+    tm[25] = 32;                /* tmBreakChar */
+    tm[26] = 0;                 /* tmItalic */
+    tm[27] = 0;                 /* tmUnderlined */
+    tm[28] = 0;                 /* tmStruckOut */
+    tm[29] = 0x31;              /* tmPitchAndFamily: FF_MODERN | FIXED_PITCH */
+    tm[30] = 0;                 /* tmCharSet: ANSI */
+    mem_copyin(h, PSEG(1), OFF(1), tm, sizeof(tm));
     RETW(1);
     return 1;
 }
@@ -516,7 +565,7 @@ static void erase_client(Hlew *h, Hwnd *w, uint32_t color) {
 static int api_ShowWindow(Hlew *h, uint16_t *args) {
     Hwnd *w = ui_find(h, (uint16_t)args[0]);
     int cmd = W(1);
-    win16_log(h, "ShowWindow %04x cmd=%d found=%d", (uint16_t)args[0], cmd, w != NULL);
+    win16_log(h, "ShowWindow %04x cmd=%d found=%d startup_ncmd=%04x saved_dx=%04x", (uint16_t)args[0], cmd, w != NULL, mem_r16(h, h->ds, 0x5ec), h->dx);
     if (w) {
         w->needs_bg = 1;
         h->clear_desktop = 1;
@@ -550,6 +599,7 @@ static int api_UpdateWindow(Hlew *h, uint16_t *args) {
     return 1;
 }
 static int api_BeginPaint(Hlew *h, uint16_t *args) {
+    win16_log(h, "BeginPaint %04x", (uint16_t)args[0]);
     uint16_t hwnd = (uint16_t)args[0];
     uint16_t seg = PSEG(1), off = OFF(1);
     Hwnd *w = ui_find(h, hwnd);
