@@ -27,13 +27,44 @@ typedef struct {
     int16_t left, top, right, bottom;
 } RECT16;
 
+/* One entry of the NE resource table. */
+typedef struct {
+    uint16_t type;      /* RT_* value, the 0x8000 flag is removed */
+    uint16_t off;       /* file offset of the data */
+    uint16_t len;
+    uint16_t flags;
+    int name_is_id;
+    uint16_t name_id;
+    char name[24];
+} NeRes;
+
+/* A menu resource, flattened for drawing and hit testing. */
+typedef struct {
+    uint16_t id;
+    uint16_t flags;     /* MF_* flags of the item */
+    char text[48];
+} MenuItem;
+
+typedef struct {
+    int used;
+    int ntop;
+    struct {
+        char text[32];
+        int first, count;
+        int x, w;       /* bar geometry, screen space */
+    } top[8];
+    MenuItem item[96];
+    int nitems;
+} Menu;
+
 typedef struct {
     uint16_t hwnd;
     uint16_t parent;
     int16_t x, y, cx, cy;
     RECT16 client;              /* screen-space client rect */
     uint32_t style;
-    uint16_t menu;
+    uint16_t menu;              /* HMENU, 0 when the window has no menu bar */
+    Menu *menu_data;
     uint16_t wndproc_seg, wndproc_off;
     int visible;
     int dirty;
@@ -157,11 +188,27 @@ struct Hlew {
     /* message box / dialog */
     int mbox_active;
     int mbox_x, mbox_y, mbox_w, mbox_h;
+    char mbox_text[400];
+    char mbox_cap[64];
     int dlg_active;
     uint16_t dlg_hwnd;
     uint16_t dlg_proc_seg, dlg_proc_off;
     int16_t dlg_result;
     int dlg_done;
+
+    /* module image and its resource table, kept for LoadString/LoadMenu */
+    uint8_t *image;
+    size_t image_size;
+    uint16_t ne_off;
+    NeRes res[64];
+    int nres;
+
+    /* menus */
+    Menu menus[4];
+    uint16_t menu_hwnd;         /* window whose menu popup is open */
+    int menu_top;               /* open popup index, -1 = none */
+    int menu_hover;             /* highlighted row in the open popup */
+    int mbox_armed;             /* message box saw a press, waits for release */
 
     char logbuf[4096];
     int loglen;
@@ -190,6 +237,7 @@ int api_dispatch(Hlew *h);
 
 /* NE loader */
 int ne_load(Hlew *h, const uint8_t *image, size_t size);
+const uint8_t *ne_resource(Hlew *h, int type, int name_id, const char *name, int *len);
 
 /* GDI (gdi.c) */
 void gdi_fill(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
@@ -219,7 +267,8 @@ uint16_t ui_get_dc(Hlew *h, uint16_t hwnd);
 void ui_release_dc(Hlew *h, uint16_t hdc);
 Dc *ui_dc(Hlew *h, uint16_t hdc);
 void ui_set_wndproc(Hlew *h, uint16_t hwnd, uint16_t seg, uint16_t off);
-int ui_register_class(Hlew *h, const char *name, uint16_t seg, uint16_t off, uint32_t bg);
+int ui_register_class(Hlew *h, const char *name, uint16_t seg, uint16_t off, uint32_t bg,
+                      const char *menu_name, int menu_id);
 int ui_find_class(Hlew *h, const char *name, uint16_t *seg, uint16_t *off);
 uint32_t ui_class_bg(Hlew *h, const char *name);
 void ui_add_control(Hlew *h, uint16_t parent, int cls, int x, int y, int cx, int cy,
@@ -229,6 +278,14 @@ int ui_dialog_run(Hlew *h, uint16_t inst, uint16_t tseg, uint16_t toff,
                   uint16_t parent, uint16_t pseg, uint16_t poff);
 void ui_show_message(Hlew *h, const char *text, const char *caption);
 void ui_close_message(Hlew *h);
+
+/* menus (ui.c) */
+uint16_t ui_load_menu(Hlew *h, int name_id, const char *name);
+uint16_t ui_class_menu(Hlew *h, const char *cls);
+Menu *ui_menu(Hlew *h, uint16_t handle);
+void ui_set_window_menu(Hlew *h, Hwnd *w, uint16_t handle);
+int ui_menu_click(Hlew *h, int x, int y, int buttons);
+void ui_menu_close(Hlew *h);
 
 /* API registry */
 const WinApi *win16_lookup(const char *module, int ordinal);

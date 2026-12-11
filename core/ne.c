@@ -15,6 +15,83 @@ static uint32_t rd32(const uint8_t *p) {
            ((uint32_t)p[3] << 24);
 }
 
+/* ------------------------------------------------------------- resources */
+
+static void res_name(Hlew *h, uint16_t ne, uint16_t nameoff, NeRes *r) {
+    if (nameoff & 0x8000) {
+        r->name_is_id = 1;
+        r->name_id = (uint16_t)(nameoff & 0x7FFF);
+        return;
+    }
+    {
+        size_t p = (size_t)ne + nameoff;
+        int ln;
+        if (p >= h->image_size) return;
+        ln = h->image[p];
+        if (ln > 0 && ln < (int)sizeof(r->name) && p + 1 + (size_t)ln <= h->image_size) {
+            memcpy(r->name, h->image + p + 1, (size_t)ln);
+            r->name[ln] = 0;
+        }
+    }
+}
+
+/* The resource table starts with the alignment shift, then one block per
+ * type: type, item count, four reserved bytes, then 12-byte entries. */
+static void load_resources(Hlew *h) {
+    uint16_t ne = h->ne_off;
+    const uint8_t *image = h->image;
+    size_t size = h->image_size;
+    size_t p;
+    int shift;
+
+    if ((size_t)ne + 0x26 > size) return;
+    p = (size_t)ne + rd16(image + ne + 0x24);
+    if (p + 2 > size) return;
+    shift = rd16(image + p);
+    p += 2;
+    if (shift < 0 || shift > 16) shift = 4;
+    for (;;) {
+        uint16_t type, count;
+        int i;
+        if (p + 8 > size) break;
+        type = rd16(image + p);
+        count = rd16(image + p + 2);
+        if (!type) break;
+        p += 8;
+        for (i = 0; i < count; i++) {
+            NeRes *r;
+            if (p + 12 > size || h->nres >= 64) return;
+            r = &h->res[h->nres];
+            memset(r, 0, sizeof(*r));
+            r->type = (uint16_t)(type & 0x7FFF);
+            r->off = (uint16_t)(rd16(image + p) << shift);
+            r->len = (uint16_t)(rd16(image + p + 2) << shift);
+            r->flags = rd16(image + p + 4);
+            res_name(h, ne, rd16(image + p + 6), r);
+            h->nres++;
+            p += 12;
+        }
+    }
+}
+
+const uint8_t *ne_resource(Hlew *h, int type, int name_id, const char *name, int *len) {
+    int i;
+    if (!h || !h->image) return NULL;
+    for (i = 0; i < h->nres; i++) {
+        const NeRes *r = &h->res[i];
+        if (r->type != type) continue;
+        if (name) {
+            if (r->name_is_id || strcmp(r->name, name) != 0) continue;
+        } else {
+            if (!r->name_is_id || r->name_id != (uint16_t)name_id) continue;
+        }
+        if ((size_t)r->off + r->len > h->image_size) return NULL;
+        if (len) *len = r->len;
+        return h->image + r->off;
+    }
+    return NULL;
+}
+
 /* Guest byte pointer for a paragraph:offset pair. */
 static uint8_t *gptr(Hlew *h, uint16_t seg, uint16_t off) {
     uint32_t a = (((uint32_t)seg << 4) + off) & 0xFFFFF;
@@ -73,7 +150,9 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
     if (ne + 0x40 > size) return 0;
     if (image[ne] != 'N' || image[ne + 1] != 'E') return 0;
 
+    free(h->image);
     memset(h, 0, sizeof(*h));
+    h->ne_off = (uint16_t)ne;
     memset(h->m.seg, 0, sizeof(h->m.seg));
 
     segcount = rd16(image + ne + 0x1C);
@@ -342,6 +421,15 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
         h->ds = h->es = h->m.seg[0].base;
     }
     h->bp = 0;
+
+    /* Keep the image: the resource table lives in the file, not in the
+     * loaded segments, and LoadString/LoadMenu read it at run time. */
+    h->image = (uint8_t *)malloc(size ? size : 1);
+    if (h->image) {
+        memcpy(h->image, image, size);
+        h->image_size = size;
+        load_resources(h);
+    }
     return 1;
 }
 
