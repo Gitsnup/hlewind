@@ -19,12 +19,47 @@ static void dc_limits(Hlew *h, Dc *dc, int *l, int *t, int *r, int *b)
     *l = cl; *t = ct; *r = cr; *b = cb;
 }
 
-static void put_px(Hlew *h, int l, int t, int r, int b, int x, int y, uint32_t color)
+/* Pixel slot of the DC target: its selected bitmap, or the screen. */
+static uint32_t *dc_slot(Hlew *h, Dc *dc, int x, int y)
+{
+    if (dc->bmp > 0 && dc->bmp <= 16) {
+        GdiBmp *b = &h->bmp[dc->bmp - 1];
+        if (b->bits == NULL || b->w <= 0 || b->h <= 0) return NULL;
+        if (x < 0 || y < 0 || x >= b->w || y >= b->h) return NULL;
+        return (uint32_t *)(void *)(b->bits + (size_t)y * b->stride + (size_t)x * 4);
+    }
+    if (x < 0 || y < 0 || x >= h->screen_w || y >= h->screen_h) return NULL;
+    return &h->fb[(unsigned)y * HLEW_SCREEN_W + (unsigned)x];
+}
+
+static void px_dc(Hlew *h, Dc *dc, int x, int y, uint32_t color)
+{
+    uint32_t *p = dc_slot(h, dc, x, y);
+    if (p == NULL) return;
+    *p = 0xFF000000u | (color & 0x00FFFFFFu);
+    h->dirty = 1;
+}
+
+/* Read one pixel of the DC target in client coordinates. */
+uint32_t gdi_dc_px(Hlew *h, Dc *dc, int x, int y)
+{
+    uint32_t *p;
+    if (dc == NULL) return 0xFFFFFFu;
+    p = dc_slot(h, dc, x + dc->ox, y + dc->oy);
+    return p ? (*p & 0x00FFFFFFu) : 0xFFFFFFu;
+}
+
+void gdi_dc_put(Hlew *h, Dc *dc, int x, int y, uint32_t color)
+{
+    if (dc == NULL) return;
+    px_dc(h, dc, x + dc->ox, y + dc->oy, color);
+}
+
+static void put_px(Hlew *h, Dc *dc, int l, int t, int r, int b, int x, int y, uint32_t color)
 {
     if (x < l || x >= r || y < t || y >= b)
         return;
-    h->fb[(unsigned)y * HLEW_SCREEN_W + (unsigned)x] = 0xFF000000u | (color & 0x00FFFFFFu);
-    h->dirty = 1;
+    px_dc(h, dc, x, y, color);
 }
 
 void gdi_fill(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color)
@@ -43,6 +78,11 @@ void gdi_fill(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color)
     if (y1 > b) y1 = b;
     if (x0 >= x1 || y0 >= y1) return;
     color &= 0x00FFFFFFu;
+    if (dc->bmp > 0) {
+        for (y = y0; y < y1; y++)
+            for (x = x0; x < x1; x++) px_dc(h, dc, x, y, color);
+        return;
+    }
     for (y = y0; y < y1; y++) {
         uint32_t *row = &h->fb[(unsigned)y * HLEW_SCREEN_W];
         for (x = x0; x < x1; x++)
@@ -79,7 +119,7 @@ void gdi_line(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color)
     sy = y0 < y1 ? 1 : -1;
     err = dx - dy;
     for (;;) {
-        put_px(h, l, t, r, b, x0, y0, color);
+        put_px(h, dc, l, t, r, b, x0, y0, color);
         if (x0 == x1 && y0 == y1) break;
         e2 = 2 * err;
         if (e2 > -dy) { err -= dy; x0 += sx; }
@@ -114,7 +154,7 @@ void gdi_text(Hlew *h, Dc *dc, int x, int y, const char *s, uint32_t color, int 
             if (!bits) continue;
             for (col = 0; col < 8; col++)
                 if (bits & (0x80u >> col))
-                    put_px(h, l, t, r, b, x + col, y + row, color);
+                    put_px(h, dc, l, t, r, b, x + col, y + row, color);
         }
         x += 8;
     }
@@ -166,7 +206,7 @@ void gdi_bmp_draw(Hlew *h, Dc *dc, const GdiBmp *bmp, int x, int y, int w, int h
             int sx = (int)((long)dx * bmp->w / w);
             int px = x + dx;
             if (px < l || px >= r) continue;
-            h->fb[(unsigned)py * HLEW_SCREEN_W + (unsigned)px] = 0xFF000000u | bmp_px(bmp, sx, sy);
+            px_dc(h, dc, px, py, bmp_px(bmp, sx, sy));
         }
     }
 }
@@ -221,7 +261,7 @@ void gdi_bitblt(Hlew *h, Dc *dc, int dx, int dy, int w, int hgt, const uint8_t *
     for (y = 0; y < hgt; y++) {
         for (x = 0; x < w; x++) {
             int bit = (bits[(size_t)y * stride + (x >> 3)] >> (7 - (x & 7))) & 1;
-            put_px(h, l, t, r, b, dx + x, dy + y, bit ? dc->text_color : dc->bk_color);
+            put_px(h, dc, l, t, r, b, dx + x, dy + y, bit ? dc->text_color : dc->bk_color);
         }
     }
 }
