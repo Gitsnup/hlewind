@@ -96,6 +96,7 @@ typedef struct {
     uint32_t pen_color;
     uint32_t brush_color;
     int pat;            /* pattern bitmap index, 0 = solid */
+    int bmp;            /* selected bitmap index+1, 0 = the screen */
     int cur_x, cur_y;
 } Dc;
 
@@ -248,6 +249,8 @@ void gdi_line(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
 void gdi_bitblt(Hlew *h, Dc *dc, int dx, int dy, int w, int hgt, const uint8_t *bits, int stride);
 void gdi_bmp_draw(Hlew *h, Dc *dc, const GdiBmp *bmp, int x, int y, int w, int hgt);
 void gdi_bmp_fill(GdiBmp *bmp, uint32_t color);
+uint32_t gdi_dc_px(Hlew *h, Dc *dc, int x, int y);
+void gdi_dc_put(Hlew *h, Dc *dc, int x, int y, uint32_t color);
 extern const unsigned char hlew_font8x16[96 * 16];
 extern const unsigned char hlew_font8x16_bold[96 * 16];
 
@@ -264,6 +267,7 @@ Hwnd *ui_window_at(Hlew *h, int x, int y, int *cx, int *cy);
 uint16_t ui_create_window(Hlew *h, uint16_t parent, const char *cls, const char *title,
                           int x, int y, int cx, int cy, uint32_t style, uint16_t menu);
 uint16_t ui_get_dc(Hlew *h, uint16_t hwnd);
+uint16_t ui_create_mem_dc(Hlew *h);
 void ui_release_dc(Hlew *h, uint16_t hdc);
 Dc *ui_dc(Hlew *h, uint16_t hdc);
 void ui_set_wndproc(Hlew *h, uint16_t hwnd, uint16_t seg, uint16_t off);
