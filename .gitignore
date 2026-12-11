@@ -1,0 +1,10 @@
+*.o
+*.so
+*.apk
+android/app/build/
+android/.gradle/
+android/app/.cxx/
+tools/android-sdk/
+tools/jdk-*/
+tools/gradle/
+ref/rev/
