@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The emulator core is written by the other part of the project. When no core
+// .c file exists yet we link a stub so that the app still builds.
+def coreFiles = fileTree(dir: "../../core", include: "*.c").files
+def useRealCore = !coreFiles.isEmpty() && !project.hasProperty('stub')
+println "HLEWind: core sources = ${coreFiles.size()} (real core: ${useRealCore})"
+
+android {
+    namespace 'org.hlewind'
+    compileSdk 34
+    ndkVersion '25.2.9519653'
+
+    defaultConfig {
+        applicationId "org.hlewind"
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DUSE_REAL_CORE=${useRealCore ? 'ON' : 'OFF'}"
+                cFlags "-O2 -fno-strict-aliasing"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
