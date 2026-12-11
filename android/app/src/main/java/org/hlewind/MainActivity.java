@@ -3,12 +3,14 @@ package org.hlewind;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -117,23 +119,41 @@ public class MainActivity extends Activity {
 
     private View row(Programs.Entry e) {
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        box.setOrientation(LinearLayout.HORIZONTAL);
         box.setPadding(pad, pad * 2 / 3, pad, pad * 2 / 3);
         box.setBackgroundColor(0xFF1D2127);
         box.setClickable(true);
         box.setFocusable(true);
 
+        int iconSize = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 32,
+                getResources().getDisplayMetrics()));
+        Bitmap icon = ExecutableIcon.load(this, e, iconSize);
+        if (icon != null) {
+            ImageView picture = new ImageView(this);
+            picture.setImageBitmap(icon);
+            LinearLayout.LayoutParams ip =
+                    new LinearLayout.LayoutParams(iconSize, iconSize);
+            ip.rightMargin = Math.max(8, pad * 2 / 3);
+            box.addView(picture, ip);
+        }
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+
         TextView name = new TextView(this);
         name.setText(e.title());
         name.setTextColor(0xFFF2F2F2);
         name.setTextSize(19);
-        box.addView(name);
+        column.addView(name);
 
         TextView info = new TextView(this);
         info.setText(String.format(Locale.US, "%s  •  %d files kept", e.exe, e.fileCount()));
         info.setTextColor(0xFF8FA3B8);
         info.setTextSize(13);
-        box.addView(info);
+        column.addView(info);
+
+        box.addView(column, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         box.setOnClickListener(v -> start(e));
         box.setOnLongClickListener(v -> {
