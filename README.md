@@ -20,7 +20,9 @@ window manager.
 - `core/` - the emulator: CPU, NE loader, GDI, window manager, Win16 API.
   Portable C99, no dependencies.
 - `android/` - the Android app. It imports an `.EXE` or a `.ZIP` and runs one
-  program. The core is built as `libdeskhle.so` through the NDK.
+  program. The core is built as `libdeskhle.so` through the NDK. The program
+  screen shows an on-screen key pad (arrows, Space, Enter, Esc, Tab) because a
+  phone has no keyboard. A real keyboard also works when one is connected.
 - `desktop/` - a CMake target that builds the same core with the host runner.
 - `tools/hostrun.c` - runs an `.EXE`, applies a small script of clicks and key
   presses, and writes the screen to a PNG. This is how the graphics are checked.
