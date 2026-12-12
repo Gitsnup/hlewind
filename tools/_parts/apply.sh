@@ -1,7 +1,7 @@
 #!/bin/sh
 # Applies the sent patch once all parts are in place, then removes the folder.
 set -eu
-cd "$(dirname "0")/../.."
+cd "$(dirname "$0")/../.."
 for i in 1 2 3 4 5 6 7; do
     if [ ! -f "tools/_parts/all.patch.$i" ]; then
         echo "part $i is missing, wait for the rest"
