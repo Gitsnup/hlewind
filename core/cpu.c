@@ -1,4 +1,4 @@
-/* HLEWind - 16-bit x86 interpreter (8086/80186 subset used by Windows 3.x
+/* DeskHLE - 16-bit x86 interpreter (8086/80186 subset used by Windows 3.x
  * applications, plus the 286 shift behaviour compilers rely on).
  *
  * Plans of this file:

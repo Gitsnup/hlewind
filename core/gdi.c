@@ -1,4 +1,4 @@
-/* HLEWind software rasteriser: rectangles, lines, text and bitmaps into the
+/* DeskHLE software rasteriser: rectangles, lines, text and bitmaps into the
  * emulator's 32-bit framebuffer. All coordinates entering this file are
  * client coordinates relative to the device context origin; they are
  * converted to screen pixels and clipped here. */
