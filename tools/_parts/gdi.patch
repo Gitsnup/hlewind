@@ -1,0 +1,10 @@
+diff --git a/core/gdi.c b/core/gdi.c
+index c15346b3..a3bc0bb5 100644
+--- a/core/gdi.c
++++ b/core/gdi.c
+@@ -1,4 +1,4 @@
+-/* HLEWind software rasteriser: rectangles, lines, text and bitmaps into the
++/* DeskHLE software rasteriser: rectangles, lines, text and bitmaps into the
+  * emulator's 32-bit framebuffer. All coordinates entering this file are
+  * client coordinates relative to the device context origin; they are
+  * converted to screen pixels and clipped here. */
