@@ -1,0 +1,30 @@
+diff --git a/core/cpu.c b/core/cpu.c
+index 61a22be9..f5033034 100644
+--- a/core/cpu.c
++++ b/core/cpu.c
+@@ -135,15 +135,23 @@ static int8_t fetchs8(Hlew *h) { return (int8_t)fetch8(h); }
+ 
+ /* ------------------------------------------------------------------- flags */
+ 
++/* 1 when the byte has an odd number of set bits. __builtin_parity is a GCC
++ * extension that MSVC does not have. */
++static inline int parity8(uint8_t v) {
++    v ^= (uint8_t)(v >> 4);
++    v ^= (uint8_t)(v >> 2);
++    v ^= (uint8_t)(v >> 1);
++    return v & 1;
++}
+ static inline void set_szp8(Hlew *h, uint8_t r) {
+     h->zf = (r == 0);
+     h->sf = (r >> 7) & 1;
+-    h->pf = (uint8_t)(__builtin_parity(r) == 0);
++    h->pf = (uint8_t)(parity8(r) == 0);
+ }
+ static inline void set_szp16(Hlew *h, uint16_t r) {
+     h->zf = (r == 0);
+     h->sf = (r >> 15) & 1;
+-    h->pf = (uint8_t)(__builtin_parity((uint8_t)r) == 0);
++    h->pf = (uint8_t)(parity8((uint8_t)r) == 0);
+ }
+ 
+ /* ALU: 0 add, 1 or, 2 adc, 3 sbb, 4 and, 5 sub, 6 xor, 7 cmp */
