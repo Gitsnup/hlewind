@@ -19,7 +19,7 @@ Hlew *hlew_open(const uint8_t *image, size_t size)
     (void)image; (void)size;
     Hlew *h = (Hlew *)calloc(1, sizeof(Hlew));
     if (!h) return NULL;
-    strcpy(h->title, "HLEWind stub core");
+    strcpy(h->title, "DeskHLE stub core");
     for (int y = 0; y < HLEW_SCREEN_H; y++) {
         for (int x = 0; x < HLEW_SCREEN_W; x++) {
             int check = ((x / 16) + (y / 16)) & 1;

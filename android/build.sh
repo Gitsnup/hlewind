@@ -1,17 +1,17 @@
 #!/bin/sh
-# Builds HLEWind. Links the real emulator core (core/*.c, via JNI) when it
+# Builds DeskHLE. Links the real emulator core (core/*.c, via JNI) when it
 # compiles, and falls back to the stub core so the app always builds.
 #
 #   ./android/build.sh
 #
-# Result: android/HLEWind-debug.apk
+# Result: android/DeskHLE-debug.apk
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export JAVA_HOME="$ROOT/tools/jdk-17.0.21.1+2"
 export ANDROID_HOME="$ROOT/tools/android-sdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 GRADLE="$ROOT/tools/gradle/bin/gradle"
-LOG=/tmp/hlewind-build.log
+LOG=/tmp/deskhle-build.log
 cd "$ROOT/android" || exit 1
 
 MODE=stub
@@ -33,7 +33,7 @@ if [ "$MODE" = stub ]; then
 fi
 
 APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
-cp "$APK" "$ROOT/android/HLEWind-debug.apk" || exit 1
+cp "$APK" "$ROOT/android/DeskHLE-debug.apk" || exit 1
 echo "built with $MODE core"
-ls -l "$ROOT/android/HLEWind-debug.apk"
-unzip -l "$ROOT/android/HLEWind-debug.apk" | grep -E "assets/|lib/" || true
+ls -l "$ROOT/android/DeskHLE-debug.apk"
+unzip -l "$ROOT/android/DeskHLE-debug.apk" | grep -E "assets/|lib/" || true

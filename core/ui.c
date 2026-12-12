@@ -1,4 +1,4 @@
-/* HLEWind - window manager, window chrome, input, message queue, dialogs.
+/* DeskHLE - window manager, window chrome, input, message queue, dialogs.
  *
  * Windows 3.1 look: teal desktop, grey frames, blue caption bar. The guest
  * paints the client rectangle itself through GDI; this file draws the frame.
@@ -185,8 +185,9 @@ uint32_t ui_class_bg(Hlew *h, const char *name) {
 static void frame_metrics(Hlew *h, Hwnd *w) {
     int cx = w->cx, cy = w->cy;
     uint32_t st = w->style;
-    int border = (st & 0x00C00000u) ? FRAME_W : ((st & 0x00800000u) ? 1 : 0);
-    int cap = (st & 0x00C00000u) ? CAPTION_H : 0;
+    int captioned = (st & 0x00C00000u) == 0x00C00000u;   /* WS_CAPTION */
+    int border = captioned ? FRAME_W : ((st & 0x00800000u) ? 1 : 0);
+    int cap = captioned ? CAPTION_H : 0;
     if (w->menu_data) cap += MENU_H;
     (void)h;
     if (cx < 16) cx = 16;
@@ -279,6 +280,33 @@ static int menu_parse(Hlew *h, Menu *m, const uint8_t *r, int len, int p, int to
     return p;
 }
 
+/* Older resource compilers wrote menus without the four byte header and with
+ * one flag byte per item: [flags][id word][text]. A popup has no id, and a
+ * popup that also carries MF_END is a label on the bar with no pull-down. */
+static int menu_parse_compact(Hlew *h, Menu *m, const uint8_t *r, int len) {
+    int p = 0, top = -1;
+    (void)h;
+    while (p + 1 < len) {
+        int flags = r[p++];
+        char text[48];
+        if (flags & 0x10) {
+            if (flags & 0x80 && p < len) p++;   /* label: one id byte */
+            p = menu_str(r, len, p, text, sizeof(text));
+            if (flags & 0x80) menu_add_top(m, text);
+            else top = menu_add_top(m, text);
+            continue;
+        }
+        if (p + 2 > len) break;
+        {
+            int id = r[p] | (r[p + 1] << 8);
+            p += 2;
+            p = menu_str(r, len, p, text, sizeof(text));
+            menu_add_item(m, top, (uint16_t)id, (uint16_t)(flags & 0x08 ? 0x0008 : 0), text);
+        }
+    }
+    return p;
+}
+
 uint16_t ui_load_menu(Hlew *h, int name_id, const char *name) {
     const uint8_t *r;
     int len = 0, i;
@@ -292,7 +320,8 @@ uint16_t ui_load_menu(Hlew *h, int name_id, const char *name) {
     m = &h->menus[i];
     memset(m, 0, sizeof(*m));
     m->used = 1;
-    menu_parse(h, m, r, len, 4, -1, 0);
+    if (r[0] || r[1]) menu_parse_compact(h, m, r, len);
+    else menu_parse(h, m, r, len, 4, -1, 0);
     if (!m->ntop) {
         m->used = 0;
         return 0;
@@ -461,6 +490,18 @@ int ui_menu_click(Hlew *h, int x, int y, int buttons) {
     return 0;
 }
 
+void ui_move_window(Hlew *h, Hwnd *w, int x, int y, int cx, int cy) {
+    if (!w) return;
+    w->x = (int16_t)x;
+    w->y = (int16_t)y;
+    w->cx = (int16_t)cx;
+    w->cy = (int16_t)cy;
+    frame_metrics(h, w);
+    w->needs_bg = 1;
+    h->clear_desktop = 1;
+    ui_compose(h);
+}
+
 uint16_t ui_create_window(Hlew *h, uint16_t parent, const char *cls, const char *title,
                           int x, int y, int cx, int cy, uint32_t style, uint16_t menu) {
     Hwnd *w;
@@ -473,6 +514,15 @@ uint16_t ui_create_window(Hlew *h, uint16_t parent, const char *cls, const char 
     w->parent = parent;
     w->x = (int16_t)x;
     w->y = (int16_t)y;
+    /* A child window is placed in the client area of its parent; the program
+     * passes coordinates relative to that client origin. */
+    if ((style & 0x40000000u) && parent) {
+        Hwnd *p = ui_find(h, parent);
+        if (p) {
+            w->x = (int16_t)(p->client.left + w->x);
+            w->y = (int16_t)(p->client.top + w->y);
+        }
+    }
     w->cx = (int16_t)cx;
     w->cy = (int16_t)cy;
     w->style = style;
@@ -662,6 +712,9 @@ void ui_compose(Hlew *h) {
             Hwnd *w = &h->win[i];
             if (!w->visible) continue;
             fill(h, w->client.left, w->client.top, w->client.right, w->client.bottom, w->bg);
+            /* Clearing the screen also invalidates every client, so ask the
+             * program to paint again on top of the background. */
+            ui_post(h, w->hwnd, 0x000F, 0, 0);
         }
     }
     for (i = 0; i < h->nwin; i++) {
@@ -673,7 +726,7 @@ void ui_compose(Hlew *h) {
             text_raw(h, w->x + 6, w->y + 3, w->title, COL_TITLE_TX, 1);
             fill(h, w->x + 4, w->y + CAPTION_H + 4, w->x + w->cx - 4, w->y + w->cy - 4, COL_FRAME);
             draw_controls(h, w);
-        } else if (w->style & 0x00C00000u) {
+        } else if ((w->style & 0x00C00000u) == 0x00C00000u) {
             draw_caption(h, w, h->hwnd_active == w->hwnd || h->nwin == 1);
             if (w->menu_data) menu_bar(h, w);
         } else if (w->style & 0x00800000u) {

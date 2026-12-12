@@ -11,3 +11,12 @@ android/app/.cxx/
 android/build/
 build/
 android/*.apk
+android/local.properties
+
+# Local tools and scratch files (not part of the source)
+tools/jdk-*
+tools/*.zip/
+tools/android-sdk/
+tools/gradle/
+out/
+ref/

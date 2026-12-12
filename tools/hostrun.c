@@ -1,4 +1,4 @@
-/* HLEWind host runner: runs a 16-bit Windows EXE with the core and writes
+/* DeskHLE host runner: runs a 16-bit Windows EXE with the core and writes
  * frames as PNG. Used to check the emulator on a desktop.
  *
  * usage: hostrun <exe> <out.png> [script]
@@ -146,13 +146,12 @@ int main(int argc, char **argv) {
             if (strncmp(p, "run=", 4) == 0) {
                 int n = atoi(p + 4);
                 int k;
+                /* One hlew_run call is one frame. An idle program that waits on
+                 * a timer is woken by the next frame, so keep going until the
+                 * program ends or the frames run out. */
                 for (k = 0; k < n; k++) {
                     int r = hlew_run(h, 2000000);
                     if (r == 2) { printf("program ended after %ld steps\n", h->steps); break; }
-                    if (r == 0) {
-                        /* idle: send nothing, one more try after a virtual tick */
-                        break;
-                    }
                 }
             } else if (strncmp(p, "steps=", 6) == 0) {
                 int n = atoi(p + 6);
@@ -176,6 +175,16 @@ int main(int argc, char **argv) {
                 ui_compose(h);
                 save_png(path, h->fb, h->screen_w, h->screen_h);
                 printf("saved %s\n", path);
+                while (*p && *p != ',') p++;
+            } else if (strncmp(p, "key=", 4) == 0) {
+                int vk = (int)strtol(p + 4, NULL, 0);
+                if (vk > 0) {
+                    printf("key %d\n", vk);
+                    hlew_key(h, vk, 1);
+                    hlew_run(h, 2000000);
+                    hlew_key(h, vk, 0);
+                    hlew_run(h, 2000000);
+                }
                 while (*p && *p != ',') p++;
             } else if (strncmp(p, "move=", 5) == 0) {
                 int x, y;
@@ -203,3 +212,4 @@ int main(int argc, char **argv) {
     free(img);
     return 0;
 }
+/* debug dump helper (temporary) */

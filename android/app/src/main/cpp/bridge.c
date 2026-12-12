@@ -1,4 +1,4 @@
-/* JNI bridge between the Android UI and the HLEWind core (core/hlew.h). */
+/* JNI bridge between the Android UI and the DeskHLE core (core/hlew.h). */
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -6,7 +6,7 @@
 #include "hlew.h"
 
 JNIEXPORT jlong JNICALL
-Java_org_hlewind_Native_open(JNIEnv *env, jclass cls, jbyteArray exe)
+Java_org_deskhle_Native_open(JNIEnv *env, jclass cls, jbyteArray exe)
 {
     jsize len = (*env)->GetArrayLength(env, exe);
     jbyte *buf = (*env)->GetByteArrayElements(env, exe, NULL);
@@ -17,7 +17,7 @@ Java_org_hlewind_Native_open(JNIEnv *env, jclass cls, jbyteArray exe)
 }
 
 JNIEXPORT jint JNICALL
-Java_org_hlewind_Native_run(JNIEnv *env, jclass cls, jlong handle, jint maxSteps)
+Java_org_deskhle_Native_run(JNIEnv *env, jclass cls, jlong handle, jint maxSteps)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     if (!h) return 2;
@@ -25,28 +25,28 @@ Java_org_hlewind_Native_run(JNIEnv *env, jclass cls, jlong handle, jint maxSteps
 }
 
 JNIEXPORT jint JNICALL
-Java_org_hlewind_Native_width(JNIEnv *env, jclass cls, jlong handle)
+Java_org_deskhle_Native_width(JNIEnv *env, jclass cls, jlong handle)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     return h ? (jint)hlew_screen_w(h) : 0;
 }
 
 JNIEXPORT jint JNICALL
-Java_org_hlewind_Native_height(JNIEnv *env, jclass cls, jlong handle)
+Java_org_deskhle_Native_height(JNIEnv *env, jclass cls, jlong handle)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     return h ? (jint)hlew_screen_h(h) : 0;
 }
 
 JNIEXPORT jint JNICALL
-Java_org_hlewind_Native_dirty(JNIEnv *env, jclass cls, jlong handle)
+Java_org_deskhle_Native_dirty(JNIEnv *env, jclass cls, jlong handle)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     return h ? (jint)hlew_take_dirty(h) : 0;
 }
 
 JNIEXPORT void JNICALL
-Java_org_hlewind_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray out)
+Java_org_deskhle_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray out)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     if (!h || !out) return;
@@ -68,14 +68,21 @@ Java_org_hlewind_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray 
 }
 
 JNIEXPORT void JNICALL
-Java_org_hlewind_Native_mouse(JNIEnv *env, jclass cls, jlong handle, jint x, jint y, jint buttons)
+Java_org_deskhle_Native_mouse(JNIEnv *env, jclass cls, jlong handle, jint x, jint y, jint buttons)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     if (h) hlew_mouse(h, (int)x, (int)y, (int)buttons);
 }
 
 JNIEXPORT void JNICALL
-Java_org_hlewind_Native_close(JNIEnv *env, jclass cls, jlong handle)
+Java_org_deskhle_Native_key(JNIEnv *env, jclass cls, jlong handle, jint vk, jint down)
+{
+    Hlew *h = (Hlew *)(intptr_t)handle;
+    if (h) hlew_key(h, (int)vk, (int)down);
+}
+
+JNIEXPORT void JNICALL
+Java_org_deskhle_Native_close(JNIEnv *env, jclass cls, jlong handle)
 {
     Hlew *h = (Hlew *)(intptr_t)handle;
     if (h) hlew_close(h);

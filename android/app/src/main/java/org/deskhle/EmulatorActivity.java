@@ -1,4 +1,4 @@
-package org.hlewind;
+package org.deskhle;
 
 import android.app.Activity;
 import android.graphics.Typeface;
@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -116,7 +117,7 @@ public class EmulatorActivity extends Activity {
         }
         status.setText("");
         running = true;
-        thread = new Thread(this::loop, "hlewind-core");
+        thread = new Thread(this::loop, "deskhle-core");
         thread.start();
     }
 
@@ -151,6 +152,48 @@ public class EmulatorActivity extends Activity {
                 SystemClock.sleep(8);
             }
         }
+    }
+
+    /* Hardware keys go to the program's active window, as Windows would send
+     * them. A game like Tetris needs the arrow keys and space. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int vk = mapKey(e.getKeyCode());
+        int action = e.getAction();
+        if (vk != 0 && (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)) {
+            synchronized (lock) {
+                if (core != 0 && running) Native.key(core, vk, action == KeyEvent.ACTION_DOWN ? 1 : 0);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private static int mapKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP: return 0x26;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 0x28;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 0x25;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0x27;
+            case KeyEvent.KEYCODE_SPACE: return 0x20;
+            case KeyEvent.KEYCODE_ENTER: return 0x0D;
+            case KeyEvent.KEYCODE_ESCAPE: return 0x1B;
+            case KeyEvent.KEYCODE_TAB: return 0x09;
+            case KeyEvent.KEYCODE_DEL: return 0x08;
+            case KeyEvent.KEYCODE_FORWARD_DEL: return 0x2E;
+            case KeyEvent.KEYCODE_MOVE_HOME: return 0x24;
+            case KeyEvent.KEYCODE_MOVE_END: return 0x23;
+            case KeyEvent.KEYCODE_PAGE_UP: return 0x21;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 0x22;
+            default: break;
+        }
+        if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F12)
+            return 0x70 + (code - KeyEvent.KEYCODE_F1);
+        if (code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z)
+            return 0x41 + (code - KeyEvent.KEYCODE_A);
+        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9)
+            return 0x30 + (code - KeyEvent.KEYCODE_0);
+        return 0;
     }
 
     @Override

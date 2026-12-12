@@ -1,4 +1,4 @@
-package org.hlewind;
+package org.deskhle;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(0xFF15181C);
 
         TextView title = new TextView(this);
-        title.setText("HLEWind");
+        title.setText("DeskHLE");
         title.setTextColor(0xFFF2F2F2);
         title.setTextSize(26);
         title.setPadding(pad, pad, pad, 0);
@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
                 toast(text);
                 refresh();
             });
-        }, "hlewind-import").start();
+        }, "deskhle-import").start();
     }
 
     private void importZip(Uri uri, String name) {
@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
                 return;
             }
             runOnUiThread(() -> chooseExe(dir, exes));
-        }, "hlewind-unzip").start();
+        }, "deskhle-unzip").start();
     }
 
     private void chooseExe(File dir, List<String> exes) {

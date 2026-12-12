@@ -1,65 +1,53 @@
-# HLEWind
+# DeskHLE
 
-HLEWind runs 16-bit Windows 3.x programs on Android by **high level emulation**:
-it does not install Windows. A small 16-bit x86 interpreter runs the program's
-own code, and every Windows API call the program makes is handled by a host
-function that acts on a virtual screen and a virtual window.
+DeskHLE is a high level emulator for Windows 3.x programs, for Android and for
+the desktop. It does not emulate a PC. It loads a 16-bit Windows program (an NE
+`.EXE`), interprets its x86 code, and answers the Windows API itself: the
+KERNEL, USER and GDI calls act on a virtual 640x480 screen and a virtual
+window manager.
 
-The first supported program is Microsoft Reversi (`REVERSI.EXE`, Windows 3.x):
-<https://archive.org/details/REVERSI_201612>
+## What works
+
+- One NE program at a time, with its resources, menu, dialogs and child windows.
+- The 3.1 look: teal desktop, grey frames, blue caption bar, menu bar.
+- Timers, mouse input and keyboard input.
+- Tested with Reversi and with the Windows 3.1 Tetris
+  (`win3_TETRISS` from the Internet Archive): the game starts from its menu,
+  pieces fall, keys move and rotate them, and the score panel updates.
 
 ## Layout
 
-```
-core/     portable C99 emulator, no dependencies
-  ne.c        NE (New Executable) loader, fixups, import thunks
-  cpu.c       16-bit x86 interpreter
-  win16.c     KERNEL/USER/GDI API implemented on the host
-  ui.c        window manager, chrome, input queue, dialogs
-  gdi.c       software rasteriser (rects, lines, text, bitmaps)
-  machine.c   run loop, host->guest calls, API dispatch
-android/  Android app (Java + JNI + CMake)
-tools/    hostrun.c: desktop runner that saves PNG frames
-```
+- `core/` - the emulator: CPU, NE loader, GDI, window manager, Win16 API.
+  Portable C99, no dependencies.
+- `android/` - the Android app. It imports an `.EXE` or a `.ZIP` and runs one
+  program. The core is built as `libdeskhle.so` through the NDK.
+- `desktop/` - a CMake target that builds the same core with the host runner.
+- `tools/hostrun.c` - runs an `.EXE`, applies a small script of clicks and key
+  presses, and writes the screen to a PNG. This is how the graphics are checked.
 
-## Build the core and run a program on a desktop
+## Build
 
-```sh
-gcc -std=c99 -O2 -Wall -I core -o hostrun tools/hostrun.c core/*.c
-HLEW_TRACE=1 ./hostrun REVERSI.EXE frame.png "steps=400000"
-```
+Android, from `android/`:
 
-The runner accepts `steps=N`, `click=x,y`, `move=x,y` and `save=path` tokens.
+    ./build.sh
 
-## Build the Android app
+It writes `android/DeskHLE-debug.apk`.
 
-```sh
-./android/build.sh     # -> android/HLEWind-debug.apk
-```
+Desktop:
 
-`build.sh` needs a JDK 17 and an Android SDK with NDK under `tools/`; it links
-`core/*.c` through JNI and falls back to a stub core if the core does not
-compile.
+    cmake -S desktop -B build
+    cmake --build build
 
-## How it works
+Usage of the desktop runner:
 
-* Imports are resolved by ordinal, using the ordinal to name tables of the
-  Windows 3.x DLLs.
-* Every import call site is patched to a thunk at `CS = 0x00F0`, `IP = import
-  index`. The interpreter stops there and the host runs the API function, then
-  emulates the `retf n` of the PASCAL calling convention.
-* Host to guest calls (window procedures, dialog procedures) push the arguments
-  and a return address at `0x00F1:0xFFF0`.
-* Blocking APIs (`GetMessage`, `MessageBox`, `DialogBox`) return 0 from the
-  handler; the interpreter leaves `CS:IP` at the thunk so the call is retried
-  when input arrives.
+    deskhle TETRIS.EXE out.png "steps=300000,click=55,30,steps=50000,click=65,52,run=300"
 
-## Status
+## Workflows
 
-Reversi loads, registers its window class, creates its window, runs its
-message loop and draws its board and pieces. The client area still ends up
-blank in the saved frame: a later paint pass erases it, and the program's
-pattern brush handle is corrupted by a stack imbalance in its `WM_CREATE`
-path. The menu bar is not implemented yet.
-
-Microsoft Reversi is Microsoft's software; it is not part of this repository.
+- `core.yml` builds the core and the runner.
+- `desktop.yml` builds the desktop binary for Linux, macOS and Windows.
+- `android.yml` builds the debug APK.
+- `release.yml` builds a signed release APK. The key comes from the repository
+  secrets `DESKHLE_KEYSTORE_BASE64`, `DESKHLE_STORE_PASSWORD`,
+  `DESKHLE_KEY_ALIAS` and `DESKHLE_KEY_PASSWORD`. Make the key with
+  `tools/make-keystore.sh`. No key material is kept in the repository.

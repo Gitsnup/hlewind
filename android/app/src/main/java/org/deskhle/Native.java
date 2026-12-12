@@ -1,9 +1,9 @@
-package org.hlewind;
+package org.deskhle;
 
-/** JNI entry points of the HLEWind core (see core/hlew.h). */
+/** JNI entry points of the DeskHLE core (see core/hlew.h). */
 final class Native {
     static {
-        System.loadLibrary("hlew");
+        System.loadLibrary("deskhle");
     }
 
     private Native() {}
@@ -14,6 +14,7 @@ final class Native {
     static native int width(long h);
     static native int height(long h);
     static native void mouse(long h, int x, int y, int buttons);
+    static native void key(long h, int vk, int down);
     static native int dirty(long h);
     static native void close(long h);
 }

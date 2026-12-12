@@ -1,4 +1,4 @@
-/* HLEWind - Windows 3.x API (KERNEL, USER, GDI) at a high level.
+/* DeskHLE - Windows 3.x API (KERNEL, USER, GDI) at a high level.
  *
  * Argument layout: PASCAL convention, so the first declared argument is the
  * deepest on the stack. A far pointer occupies two words with the offset at
@@ -95,6 +95,21 @@ static int api_LineTo(Hlew *h, uint16_t *args) {
     RETW(1);
     return 1;
 }
+/* Rectangle(hdc, left, top, right, bottom): the interior in the brush, the
+ * one pixel border in the pen. Tetris draws every block this way. */
+static int api_Rectangle(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    int l = SP(1), t = SP(2), r = SP(3), b = SP(4);
+    if (dc && r > l && b > t) {
+        gdi_fill(h, dc, l, t, r, b, dc->brush_color);
+        gdi_fill(h, dc, l, t, r, t + 1, dc->pen_color);
+        gdi_fill(h, dc, l, b - 1, r, b, dc->pen_color);
+        gdi_fill(h, dc, l, t, l + 1, b, dc->pen_color);
+        gdi_fill(h, dc, r - 1, t, r, b, dc->pen_color);
+    }
+    RETW(1);
+    return 1;
+}
 static int api_Ellipse(Hlew *h, uint16_t *args) {
     Dc *dc = ui_dc(h, (uint16_t)args[0]);
     int l = SP(1), t = SP(2), r = SP(3), b = SP(4);
@@ -158,6 +173,12 @@ static int api_TextOut(Hlew *h, uint16_t *args) {
     if (dc) {
         mem_copyout(h, PSEG(3), OFF(3), buf, n);
         buf[n] = 0;
+        /* OPAQUE text also fills the character cells with the background
+         * colour; several programs use that instead of a rectangle. */
+        if (dc->bk_mode == 2) {
+            int w = gdi_text_width(buf, 0);
+            gdi_fill(h, dc, x, y, x + w, y + 16, dc->bk_color);
+        }
         gdi_text(h, dc, x, y, buf, dc->text_color, 0);
     }
     RETW(1);
@@ -516,6 +537,25 @@ static int api_GetPrivateProfileInt(Hlew *h, uint16_t *args) {
     RETW(W(4));
     return 1;
 }
+/* WIN.INI has no meaning here, so the caller's default is the value. */
+static int api_GetProfileInt(Hlew *h, uint16_t *args) {
+    (void)h;
+    RETW(W(4));
+    return 1;
+}
+static int api_GetProfileString(Hlew *h, uint16_t *args) {
+    /* GetProfileString(lpApp, lpKey, lpDefault, lpReturned, nSize) */
+    char def[256];
+    int cap = W(8), n;
+    mem_cstr(h, PSEG(4), OFF(4), def, sizeof(def));
+    n = (int)strlen(def);
+    if (cap <= 0) { RETW(0); return 1; }
+    if (n > cap - 1) n = cap - 1;
+    mem_copyin(h, PSEG(6), OFF(6), def, (size_t)n);
+    mem_w8(h, PSEG(6), (uint16_t)(OFF(6) + n), 0);
+    RETW((uint16_t)n);
+    return 1;
+}
 
 /* ------------------------------------------------------------------ USER */
 
@@ -667,6 +707,10 @@ static int api_CreateWindow(Hlew *h, uint16_t *args) {
     mem_cstr(h, PSEG(2), OFF(2), title, sizeof(title));
     {
         int wx = SP(6), wy = SP(7), wcx = W(8), wcy = W(9);
+        /* CW_USEDEFAULT lets Windows pick the size; 0 or a negative size is
+         * just as unusable, so give those the same default. */
+        if (wcx == 0x8000 || wcx <= 0) wcx = (HLEW_SCREEN_W * 7) / 8;
+        if (wcy == 0x8000 || wcy <= 0) wcy = (HLEW_SCREEN_H * 7) / 8;
         if (wx == -32768) { wx = (HLEW_SCREEN_W - wcx) / 2; if (wx < 0) wx = 0; }
         if (wy == -32768) { wy = (HLEW_SCREEN_H - wcy) / 2; if (wy < 0) wy = 0; }
         hwnd = ui_create_window(h, (uint16_t)args[10], cls, title, wx, wy, wcx, wcy,
@@ -756,6 +800,18 @@ static int api_UpdateWindow(Hlew *h, uint16_t *args) {
         a[4] = 0;
         w->dirty = 0;
         call_guest(h, w->wndproc_seg, w->wndproc_off, 10, a);
+    }
+    RETW(1);
+    return 1;
+}
+/* InvalidateRect(hwnd, lpRect, bErase): the window asks for a new WM_PAINT.
+ * The whole client is repainted, which is what a full redraw of the screen
+ * needs anyway. */
+static int api_InvalidateRect(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) {
+        ui_invalidate(h, w->hwnd);
+        h->state = 1;
     }
     RETW(1);
     return 1;
@@ -872,7 +928,7 @@ static int api_MessageBox(Hlew *h, uint16_t *args) {
     mem_cstr(h, PSEG(3), OFF(3), caption, sizeof(caption));
     if (!h->mbox_active) {
         win16_log(h, "MessageBox text='%s' caption='%s'", text, caption);
-        ui_show_message(h, text, caption[0] ? caption : "HLEWind");
+        ui_show_message(h, text, caption[0] ? caption : "DeskHLE");
         h->mbox_armed = 0;
         h->state = 0;
         return 0;   /* wait for the tap, then return */
@@ -888,6 +944,23 @@ static int api_SetWindowText(Hlew *h, uint16_t *args) {
     return 1;
 }
 static int api_IsIconic(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_SetWindowPos(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    int flags = W(6);
+    if (w) {
+        int x = w->x, y = w->y, cx = w->cx, cy = w->cy;
+        if (!(flags & 0x0002)) { x = SP(2); y = SP(3); }
+        if (!(flags & 0x0001)) { cx = SP(4); cy = SP(5); }
+        ui_move_window(h, w, x, y, cx, cy);
+        ui_post(h, w->hwnd, 0x0005, 0,
+                (int32_t)(((uint32_t)(uint16_t)(w->client.bottom - w->client.top) << 16) |
+                          (uint16_t)(w->client.right - w->client.left)));
+        ui_post(h, w->hwnd, 0x000F, 0, 0);
+        h->state = 1;
+    }
+    RETW(1);
+    return 1;
+}
 static int api_SetCapture(Hlew *h, uint16_t *args) {
     uint16_t prev = h->hwnd_capture;
     h->hwnd_capture = (uint16_t)args[0];
@@ -906,20 +979,69 @@ static int api_SetFocus(Hlew *h, uint16_t *args) {
     RETW(prev);
     return 1;
 }
+/* Class words are per class, but these programs keep one window per class, so
+ * a small table keyed by offset is enough. */
+static int api_GetClassWord(Hlew *h, uint16_t *args) {
+    int i, off = (int16_t)W(1);
+    for (i = 0; i < HLEW_CLASS_WORDS; i++)
+        if (h->class_word_off[i] == off + 1) { RETW((uint16_t)h->class_word_val[i]); return 1; }
+    RETW(0);
+    return 1;
+}
+static int api_SetClassWord(Hlew *h, uint16_t *args) {
+    int i, off = (int16_t)W(1);
+    uint16_t val = W(2), prev = 0;
+    for (i = 0; i < HLEW_CLASS_WORDS; i++) {
+        if (h->class_word_off[i] == off + 1) { prev = (uint16_t)h->class_word_val[i]; break; }
+    }
+    if (i == HLEW_CLASS_WORDS) {
+        for (i = 0; i < HLEW_CLASS_WORDS; i++) if (!h->class_word_off[i]) break;
+        if (i == HLEW_CLASS_WORDS) { RETW(0); return 1; }
+        h->class_word_off[i] = off + 1;
+    }
+    h->class_word_val[i] = val;
+    RETW(prev);
+    return 1;
+}
+static int api_GetTickCount(Hlew *h, uint16_t *args) {
+    (void)args;
+    RETL(h->clock_ms);
+    return 1;
+}
 static int api_SetTimer(Hlew *h, uint16_t *args) {
-    h->timer_hwnd = (uint16_t)args[0];
-    h->timer_id = W(1) ? W(1) : 1;
-    h->timer_elapse = W(2) ? W(2) : 100;
-    h->timer_next = h->clock_ms + (uint32_t)h->timer_elapse;
-    RETW((uint16_t)h->timer_id);
+    int i, id = W(1);
+    int elapse = W(2) ? W(2) : 100;
+    uint16_t hwnd = (uint16_t)args[0];
+    if (!id) {
+        for (id = 1, i = 0; i < HLEW_TIMERS; i++)
+            if (h->timer[i].used && h->timer[i].id == id) { id++; i = -1; }
+    }
+    for (i = 0; i < HLEW_TIMERS; i++) {
+        Timer *t = &h->timer[i];
+        if (t->used && t->hwnd == hwnd && t->id == id) break;
+        if (!t->used) break;
+    }
+    if (i == HLEW_TIMERS) { RETW(0); return 1; }
+    h->timer[i].used = 1;
+    h->timer[i].hwnd = hwnd;
+    h->timer[i].id = id;
+    h->timer[i].elapse = elapse;
+    h->timer[i].next = h->clock_ms + (uint32_t)elapse;
+    win16_log(h, "SetTimer %04x id=%d elapse=%d", hwnd, id, elapse);
+    RETW((uint16_t)id);
     return 1;
 }
 static int api_KillTimer(Hlew *h, uint16_t *args) {
-    if (h->timer_id == W(1)) h->timer_id = 0;
+    int i, id = W(1);
+    uint16_t hwnd = (uint16_t)args[0];
+    for (i = 0; i < HLEW_TIMERS; i++)
+        if (h->timer[i].used && h->timer[i].id == id && (!hwnd || h->timer[i].hwnd == hwnd))
+            h->timer[i].used = 0;
     RETW(1);
     return 1;
 }
 static int api_GetKeyState(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(0); return 1; }
+static int api_MessageBeep(Hlew *h, uint16_t *args) { (void)h; (void)args; RETW(1); return 1; }
 static int api_GetSystemMetrics(Hlew *h, uint16_t *args) {
     int v = 0;
     (void)h;
@@ -1121,6 +1243,7 @@ static const WinApi win16_api[] = {
     {"MoveTo", 6, api_MoveTo},
     {"LineTo", 6, api_LineTo},
     {"Ellipse", 10, api_Ellipse},
+    {"Rectangle", 10, api_Rectangle},
     {"PatBlt", 14, api_PatBlt},
     {"TextOut", 12, api_TextOut},
     {"SelectObject", 4, api_SelectObject},
@@ -1152,6 +1275,8 @@ static const WinApi win16_api[] = {
     {"lstrlen", 4, api_lstrlen},
     {"GetProcAddress", 6, api_GetProcAddress},
     {"GetPrivateProfileInt", 14, api_GetPrivateProfileInt},
+    {"GetProfileInt", 10, api_GetProfileInt},
+    {"GetProfileString", 18, api_GetProfileString},
     /* USER */
     {"InitApp", 0, api_InitApp},
     {"GetMessage", 10, api_GetMessage},
@@ -1169,12 +1294,16 @@ static const WinApi win16_api[] = {
     {"GetDC", 2, api_GetDC},
     {"ReleaseDC", 4, api_ReleaseDC},
     {"GetClientRect", 6, api_GetClientRect},
+    {"InvalidateRect", 8, api_InvalidateRect},
+    {"GetClassWord", 4, api_GetClassWord},
+    {"SetClassWord", 6, api_SetClassWord},
     {"ClientToScreen", 6, api_ClientToScreen},
     {"FillRect", 8, api_FillRect},
     {"DefWindowProc", 10, api_DefWindowProc},
     {"MessageBox", 12, api_MessageBox},
     {"SetWindowText", 6, api_SetWindowText},
     {"IsIconic", 2, api_IsIconic},
+    {"SetWindowPos", 14, api_SetWindowPos},
     {"SetCapture", 2, api_SetCapture},
     {"ReleaseCapture", 0, api_ReleaseCapture},
     {"SetFocus", 2, api_SetFocus},
@@ -1182,6 +1311,7 @@ static const WinApi win16_api[] = {
     {"GetActiveWindow", 0, api_GetActiveWindow},
     {"EnableWindow", 4, api_EnableWindow},
     {"SendMessage", 10, api_SendMessage},
+    {"GetTickCount", 0, api_GetTickCount},
     {"SetTimer", 10, api_SetTimer},
     {"KillTimer", 4, api_KillTimer},
     {"GetKeyState", 2, api_GetKeyState},
@@ -1201,6 +1331,7 @@ static const WinApi win16_api[] = {
     {"CheckMenuItem", 6, api_CheckMenuItem},
     {"EnableMenuItem", 6, api_EnableMenuItem},
     {"WinHelp", 12, api_WinHelp},
+    {"MessageBeep", 2, api_MessageBeep},
     {"DialogBox", 12, api_DialogBox},
     {"EndDialog", 4, api_EndDialog},
     {NULL, 0, NULL}
@@ -1232,9 +1363,13 @@ const WinApi *win16_lookup(const char *module, int ordinal) {
 }
 
 void user_timers(Hlew *h) {
-    if (!h->timer_id) return;
-    if (h->clock_ms >= h->timer_next) {
-        ui_post(h, h->timer_hwnd, 0x0113, (uint16_t)h->timer_id, 0);
-        h->timer_next = h->clock_ms + (uint32_t)h->timer_elapse;
+    int i;
+    for (i = 0; i < HLEW_TIMERS; i++) {
+        Timer *t = &h->timer[i];
+        if (!t->used) continue;
+        if (h->clock_ms >= t->next) {
+            ui_post(h, t->hwnd, 0x0113, (uint16_t)t->id, 0);
+            t->next = h->clock_ms + (uint32_t)t->elapse;
+        }
     }
 }
