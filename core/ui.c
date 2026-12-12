@@ -234,6 +234,10 @@ static void menu_add_item(Menu *m, int top, uint16_t id, uint16_t flags, const c
     m->item[m->nitems].id = id;
     m->item[m->nitems].flags = flags;
     copy_text(m->item[m->nitems].text, sizeof(m->item[m->nitems].text), text);
+    {   /* a tab separates the accelerator; the font has no tab glyph */
+        char *t = m->item[m->nitems].text;
+        for (; *t; t++) if (*t == '\t') *t = ' ';
+    }
     m->nitems++;
     m->top[top].count++;
 }
@@ -281,8 +285,9 @@ static int menu_parse(Hlew *h, Menu *m, const uint8_t *r, int len, int p, int to
 }
 
 /* Older resource compilers wrote menus without the four byte header and with
- * one flag byte per item: [flags][id word][text]. A popup has no id, and a
- * popup that also carries MF_END is a label on the bar with no pull-down. */
+ * one flag byte per entry: a popup is [flags][text] with no id, an item is
+ * [flags][id word][text]. Items belong to the popup before them, and MF_END on
+ * an item closes the menu. */
 static int menu_parse_compact(Hlew *h, Menu *m, const uint8_t *r, int len) {
     int p = 0, top = -1;
     (void)h;
@@ -290,10 +295,8 @@ static int menu_parse_compact(Hlew *h, Menu *m, const uint8_t *r, int len) {
         int flags = r[p++];
         char text[48];
         if (flags & 0x10) {
-            if (flags & 0x80 && p < len) p++;   /* label: one id byte */
             p = menu_str(r, len, p, text, sizeof(text));
-            if (flags & 0x80) menu_add_top(m, text);
-            else top = menu_add_top(m, text);
+            top = menu_add_top(m, text);
             continue;
         }
         if (p + 2 > len) break;
@@ -302,6 +305,10 @@ static int menu_parse_compact(Hlew *h, Menu *m, const uint8_t *r, int len) {
             p += 2;
             p = menu_str(r, len, p, text, sizeof(text));
             menu_add_item(m, top, (uint16_t)id, (uint16_t)(flags & 0x08 ? 0x0008 : 0), text);
+        }
+        if (flags & 0x80) {
+            /* MF_END closes this popup; the menu ends unless a popup follows */
+            if (p >= len || !(r[p] & 0x10)) return p;
         }
     }
     return p;

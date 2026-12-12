@@ -77,6 +77,42 @@ static void load_resources(Hlew *h) {
     }
 }
 
+/* A Win 3 build of an old module may number its resources and keep the names
+ * in a small list: length, type, 0x8000|id, one byte, then the name. Attach
+ * those names to the resources that have only an id, so that a lookup by name
+ * finds them as it does in the older build. */
+static void load_names(Hlew *h) {
+    size_t i;
+    for (i = 0; i + 9 < h->image_size; i++) {
+        const uint8_t *p = h->image + i;
+        int len = rd16(p), type, id, n, k;
+        if (len < 9 || len > 40) continue;
+        type = rd16(p + 2) & 0x7FFF;
+        if (type < 1 || type > 0x10) continue;
+        id = rd16(p + 4);
+        if (!(id & 0x8000) || p[6] != 0) continue;
+        id &= 0x7FFF;
+        n = len - 8;
+        for (k = 0; k < n; k++) {
+            int c = p[7 + k];
+            if (c < 32 || c > 126) break;
+        }
+        if (k != n || p[7 + n] != 0) continue;
+        for (k = 0; k < h->nres; k++) {
+            NeRes *r = &h->res[k];
+            int cn;
+            if (r->type != (uint16_t)type || !r->name_is_id) continue;
+            if (r->name_id != (uint16_t)id) continue;
+            cn = n;
+            if (cn >= (int)sizeof(r->name)) cn = (int)sizeof(r->name) - 1;
+            memcpy(r->name, p + 7, (size_t)cn);
+            r->name[cn] = 0;
+            r->name_is_id = 0;
+            break;
+        }
+    }
+}
+
 static int ci_equal(const char *a, const char *b) {
     while (*a && *b) {
         int ca = (unsigned char)*a++, cb = (unsigned char)*b++;
@@ -266,7 +302,8 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
     /* ---- entry table (needed for the loader's own function pointers) ---- */
     /* A bundle is [count][segment]; segment 0xFF marks movable entries, which
      * are 6 bytes: flags, INT 3Fh, segment number, offset. Fixed entries are
-     * 4 bytes: flags, offset. */
+     * 3 bytes: flags, offset. A bundle with segment 0 holds unused entries:
+     * they still take an ordinal, but they have no bytes. */
     {
         int etab = rd16(image + ne + 0x04);
         int elen = rd16(image + ne + 0x06);
@@ -277,7 +314,16 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
             if (count == 0) break;
             if (p >= size) break;
             seg = image[p++];
-            if (seg == 0xFF) {
+            if (seg == 0) {
+                int k;
+                for (k = 0; k < count; k++) {
+                    if (nentries < (int)(sizeof(ent) / sizeof(ent[0]))) {
+                        ent[nentries].segno = 0;
+                        ent[nentries].off = 0;
+                        nentries++;
+                    }
+                }
+            } else if (seg == 0xFF) {
                 int k;
                 for (k = 0; k < count && p + 6 <= size; k++) {
                     int snum = image[p + 3];
@@ -291,14 +337,14 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
                 }
             } else {
                 int k;
-                for (k = 0; k < count && p + 4 <= size; k++) {
-                    uint16_t off = rd16(image + p + 2);
+                for (k = 0; k < count && p + 3 <= size; k++) {
+                    uint16_t off = rd16(image + p + 1);
                     if (nentries < (int)(sizeof(ent) / sizeof(ent[0]))) {
                         ent[nentries].segno = seg;
                         ent[nentries].off = off;
                         nentries++;
                     }
-                    p += 4;
+                    p += 3;
                 }
             }
         }
@@ -442,6 +488,7 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
         memcpy(h->image, image, size);
         h->image_size = size;
         load_resources(h);
+        load_names(h);
     }
     return 1;
 }

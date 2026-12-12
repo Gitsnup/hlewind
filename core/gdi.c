@@ -40,11 +40,19 @@ static void px_dc(Hlew *h, Dc *dc, int x, int y, uint32_t color)
     h->dirty = 1;
 }
 
-/* Read one pixel of the DC target in client coordinates. */
+static uint32_t bmp_px(const GdiBmp *bmp, int sx, int sy);
+
+/* Read one pixel of the DC target in client coordinates. A selected bitmap
+ * can have any depth, so its pixels come from bmp_px; the screen is 32-bit. */
 uint32_t gdi_dc_px(Hlew *h, Dc *dc, int x, int y)
 {
     uint32_t *p;
     if (dc == NULL) return 0xFFFFFFu;
+    if (dc->bmp > 0 && dc->bmp <= 16) {
+        GdiBmp *b = &h->bmp[dc->bmp - 1];
+        if (b->bits && b->w > 0 && b->h > 0 && b->bpp != 32)
+            return bmp_px(b, x, y);
+    }
     p = dc_slot(h, dc, x + dc->ox, y + dc->oy);
     return p ? (*p & 0x00FFFFFFu) : 0xFFFFFFu;
 }

@@ -50,6 +50,11 @@ static uint16_t local_alloc(uint16_t bytes) {
 
 /* ------------------------------------------------------------------- GDI */
 
+/* A COLORREF from the program is 0x00BBGGRR; the framebuffer holds 0x00RRGGBB. */
+static uint32_t colorref(uint32_t c) {
+    return ((c & 0x0000FFu) << 16) | (c & 0x00FF00u) | ((c >> 16) & 0x0000FFu);
+}
+
 static uint32_t sys_color(int idx) {
     static const uint32_t table[16] = {
         0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
@@ -68,14 +73,14 @@ static int api_SetBkMode(Hlew *h, uint16_t *args) {
 static int api_SetBkColor(Hlew *h, uint16_t *args) {
     Dc *dc = ui_dc(h, (uint16_t)args[0]);
     uint32_t old = dc ? dc->bk_color : 0;
-    if (dc) dc->bk_color = DW(1) & 0xFFFFFFu;
+    if (dc) dc->bk_color = colorref(DW(1));
     RETL(old);
     return 1;
 }
 static int api_SetTextColor(Hlew *h, uint16_t *args) {
     Dc *dc = ui_dc(h, (uint16_t)args[0]);
     uint32_t old = dc ? dc->text_color : 0;
-    if (dc) dc->text_color = DW(1) & 0xFFFFFFu;
+    if (dc) dc->text_color = colorref(DW(1));
     RETL(old);
     return 1;
 }
@@ -273,7 +278,7 @@ static int api_CreateSolidBrush(Hlew *h, uint16_t *args) {
     if (id >= 16) { RETW(0); return 1; }
     h->brush_used[id] = 1;
     h->brush_pat[id] = 0;
-    h->brush_color[id] = DW(0) & 0xFFFFFFu;
+    h->brush_color[id] = colorref(DW(0));
     RETW((uint16_t)(0x2000 + id));
     return 1;
 }
@@ -282,12 +287,13 @@ static int api_CreatePen(Hlew *h, uint16_t *args) {
     (void)args;
     for (id = 0; id < 16; id++) if (!h->pen_color[id]) break;
     if (id >= 16) { RETW(0); return 1; }
-    h->pen_color[id] = DW(2) & 0xFFFFFFu;
+    h->pen_color[id] = colorref(DW(2));
     RETW((uint16_t)(0x4000 + id));
     return 1;
 }
 static int api_DeleteObject(Hlew *h, uint16_t *args) {
     uint16_t obj = (uint16_t)args[0];
+    win16_log(h, "DeleteObject %04x", obj);
     if (obj >= 0x6000 && obj < 0x6010) {
         int id = obj - 0x6000;
         if (h->bmp[id].bits) free(h->bmp[id].bits);
@@ -496,6 +502,7 @@ static int api_BitBlt(Hlew *h, uint16_t *args) {
         for (i = 0; i < cx; i++) {
             uint32_t s = src ? gdi_dc_px(h, src, sx + i, sy + j) : 0xFFFFFFu;
             uint32_t d = gdi_dc_px(h, dst, x + i, y + j);
+            if (s == 0xFFFFFFFFu) continue;   /* outside the source bitmap */
             uint32_t o;
             switch (rop) {
             case 0x00000042u: o = 0x000000u; break;              /* BLACKNESS */
@@ -1231,6 +1238,213 @@ static int api_SendMessage(Hlew *h, uint16_t *args) {
     return 1;
 }
 
+/* ---------------------------------------------------------- rectangles
+ * The Win 1.x programs do most of their geometry in these helpers, and none
+ * of them touch the screen. */
+static void read_rect(Hlew *h, uint16_t seg, uint16_t off, RECT16 *r) {
+    r->left = (int16_t)mem_r16(h, seg, off);
+    r->top = (int16_t)mem_r16(h, seg, (uint16_t)(off + 2));
+    r->right = (int16_t)mem_r16(h, seg, (uint16_t)(off + 4));
+    r->bottom = (int16_t)mem_r16(h, seg, (uint16_t)(off + 6));
+}
+static void write_rect(Hlew *h, uint16_t seg, uint16_t off, const RECT16 *r) {
+    mem_w16(h, seg, off, (uint16_t)r->left);
+    mem_w16(h, seg, (uint16_t)(off + 2), (uint16_t)r->top);
+    mem_w16(h, seg, (uint16_t)(off + 4), (uint16_t)r->right);
+    mem_w16(h, seg, (uint16_t)(off + 6), (uint16_t)r->bottom);
+}
+static int api_SetRect(Hlew *h, uint16_t *args) {
+    RECT16 r;
+    r.left = (int16_t)args[2];
+    r.top = (int16_t)args[3];
+    r.right = (int16_t)args[4];
+    r.bottom = (int16_t)args[5];
+    write_rect(h, PSEG(0), OFF(0), &r);
+    RETW(1);
+    return 1;
+}
+static int api_SetRectEmpty(Hlew *h, uint16_t *args) {
+    RECT16 r;
+    memset(&r, 0, sizeof(r));
+    write_rect(h, PSEG(0), OFF(0), &r);
+    RETW(1);
+    return 1;
+}
+static int api_IsRectEmpty(Hlew *h, uint16_t *args) {
+    RECT16 r;
+    read_rect(h, PSEG(0), OFF(0), &r);
+    RETW(r.right <= r.left || r.bottom <= r.top);
+    return 1;
+}
+static int api_PtInRect(Hlew *h, uint16_t *args) {
+    RECT16 r;
+    /* POINT is passed by value; its two words arrive in the opposite order. */
+    int x = (int16_t)args[3], y = (int16_t)args[2];
+    read_rect(h, PSEG(0), OFF(0), &r);
+    RETW(x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+    return 1;
+}
+static int api_IntersectRect(Hlew *h, uint16_t *args) {
+    RECT16 a, b, out;
+    read_rect(h, PSEG(2), OFF(2), &a);
+    read_rect(h, PSEG(4), OFF(4), &b);
+    out.left = a.left > b.left ? a.left : b.left;
+    out.top = a.top > b.top ? a.top : b.top;
+    out.right = a.right < b.right ? a.right : b.right;
+    out.bottom = a.bottom < b.bottom ? a.bottom : b.bottom;
+    write_rect(h, PSEG(0), OFF(0), &out);
+    RETW(out.right > out.left && out.bottom > out.top);
+    return 1;
+}
+static int api_GetWindowRect(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) {
+        RECT16 r;
+        r.left = w->x;
+        r.top = w->y;
+        r.right = (int16_t)(w->x + w->cx);
+        r.bottom = (int16_t)(w->y + w->cy);
+        write_rect(h, PSEG(1), OFF(1), &r);
+    }
+    RETW(1);
+    return 1;
+}
+static Control *find_control(Hlew *h, uint16_t dlg, int id) {
+    int i;
+    for (i = 0; i < h->nctl; i++)
+        if (h->ctl[i].parent == dlg && h->ctl[i].id == (uint16_t)id) return &h->ctl[i];
+    return NULL;
+}
+static int api_SetDlgItemText(Hlew *h, uint16_t *args) {
+    Control *c = find_control(h, (uint16_t)args[0], W(1));
+    if (c) mem_cstr(h, PSEG(2), OFF(2), c->text, sizeof(c->text));
+    RETW(c != NULL);
+    return 1;
+}
+static int api_GetDlgItemText(Hlew *h, uint16_t *args) {
+    Control *c = find_control(h, (uint16_t)args[0], W(1));
+    int cap = W(4), n;
+    if (!c || cap <= 0) { RETW(0); return 1; }
+    n = (int)strlen(c->text);
+    if (n > cap - 1) n = cap - 1;
+    mem_copyin(h, PSEG(2), OFF(2), c->text, (size_t)(n + 1));
+    RETW(n);
+    return 1;
+}
+static int api_SetDlgItemInt(Hlew *h, uint16_t *args) {
+    Control *c = find_control(h, (uint16_t)args[0], W(1));
+    if (c) snprintf(c->text, sizeof(c->text), "%d", (int16_t)W(2));
+    RETW(c != NULL);
+    return 1;
+}
+static int api_GetDlgItemInt(Hlew *h, uint16_t *args) {
+    Control *c = find_control(h, (uint16_t)args[0], W(1));
+    int v = 0;
+    if (c) v = atoi(c->text);
+    if (PSEG(2) && OFF(2)) mem_w16(h, PSEG(2), OFF(2), 1);
+    RETW(v);
+    return 1;
+}
+static int api_IsWindowVisible(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    RETW(w && w->visible);
+    return 1;
+}
+static int api_MoveWindow(Hlew *h, uint16_t *args) {
+    Hwnd *w = ui_find(h, (uint16_t)args[0]);
+    if (w) {
+        ui_move_window(h, w, SP(1), SP(2), SP(3), SP(4));
+        ui_post(h, w->hwnd, 0x0005, 0,
+                (int32_t)(((uint32_t)(uint16_t)(w->client.bottom - w->client.top) << 16) |
+                          (uint16_t)(w->client.right - w->client.left)));
+        ui_post(h, w->hwnd, 0x000F, 0, 0);
+        h->state = 1;
+    }
+    RETW(1);
+    return 1;
+}
+/* AdjustWindowRect expands a client rectangle to the whole window. The frame
+ * sizes are ours, so the result only has to be big enough to hold the client. */
+static int api_AdjustWindowRect(Hlew *h, uint16_t *args) {
+    RECT16 r;
+    uint32_t style = DW(2);
+    int menu = W(4);
+    read_rect(h, PSEG(0), OFF(0), &r);
+    if (style & 0x00C00000u) {          /* WS_CAPTION */
+        r.top -= 18;
+        r.left -= 4; r.right += 4; r.bottom += 4;
+    } else if (style & 0x00040000u) {    /* WS_THICKFRAME */
+        r.left -= 4; r.top -= 4; r.right += 4; r.bottom += 4;
+    }
+    if (menu) r.top -= 18;
+    write_rect(h, PSEG(0), OFF(0), &r);
+    RETW(1);
+    return 1;
+}
+/* A bitmap resource as a GDI bitmap the program can select into a memory DC.
+ * Win 3 resources start with a 40 byte BITMAPINFOHEADER and a colour table; the
+ * Win 1 resources start with a 16 byte header and are always monochrome. */
+static int api_LoadBitmap(Hlew *h, uint16_t *args) {
+    const uint8_t *r;
+    int len = 0, w, hgt, bpp, stride, id, row, p, flip = 1;
+    uint32_t fg = 0xFFFFFFu, bg = 0x000000u;
+    char nm[32];
+
+    /* A Win 1 program passes the resource name as a near pointer: the segment
+     * word is 0 and the offset counts from DS. */
+    if (PSEG(1) == 0) {
+        mem_cstr(h, h->ds, OFF(1), nm, sizeof(nm));
+        r = ne_resource(h, 2, 0, nm, &len);
+    } else {
+        mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
+        r = ne_resource(h, 2, 0, nm, &len);
+    }
+    win16_log(h, "LoadBitmap '%s' -> %s", nm, r ? "found" : "missing");
+    if (!r || len < 16) { RETW(0); return 1; }
+
+    if (r[0] == 40 && r[1] == 0) {
+        w = (int)((uint32_t)r[4] | ((uint32_t)r[5] << 8) | ((uint32_t)r[6] << 16) | ((uint32_t)r[7] << 24));
+        hgt = (int)((uint32_t)r[8] | ((uint32_t)r[9] << 8) | ((uint32_t)r[10] << 16) | ((uint32_t)r[11] << 24));
+        bpp = (int)(r[14] | (r[15] << 8));
+        p = 40;
+        stride = (((w * (bpp ? bpp : 1)) + 31) / 32) * 4;
+        if (bpp == 1 && p + 8 <= len) {
+            bg = (uint32_t)r[p] | ((uint32_t)r[p + 1] << 8) | ((uint32_t)r[p + 2] << 16);
+            p += 4;
+            fg = (uint32_t)r[p] | ((uint32_t)r[p + 1] << 8) | ((uint32_t)r[p + 2] << 16);
+            p += 4;
+        }
+    } else {
+        /* Win 1: version, width, height, bytes per row, planes, bits, unused. */
+        w = (int)(r[4] | (r[5] << 8));
+        hgt = (int)(r[6] | (r[7] << 8));
+        bpp = r[11] ? r[11] : 1;
+        p = 16;
+        stride = (((w * bpp) + 15) / 16) * 2;
+        flip = 0;                   /* the Win 1 bitmaps store the top row first */
+    }
+    if (w <= 0 || hgt <= 0 || w > 1024 || hgt > 1024) { RETW(0); return 1; }
+    if (p + stride * hgt > len) { RETW(0); return 1; }
+    for (id = 0; id < 16; id++) if (!h->bmp[id].w) break;
+    if (id >= 16) { RETW(0); return 1; }
+    h->bmp[id].w = w;
+    h->bmp[id].h = hgt;
+    h->bmp[id].bpp = bpp;
+    h->bmp[id].stride = stride;
+    h->bmp[id].topdown = 1;      /* the rows are stored top down below */
+    h->bmp[id].fg = fg;
+    h->bmp[id].bg = bg;
+    h->bmp[id].bits = (uint8_t *)malloc((size_t)(stride * hgt));
+    if (!h->bmp[id].bits) { memset(&h->bmp[id], 0, sizeof(GdiBmp)); RETW(0); return 1; }
+    /* A DIB stores its rows bottom up; the Win 1 bitmaps store them top down. */
+    for (row = 0; row < hgt; row++)
+        memcpy(h->bmp[id].bits + (size_t)row * stride,
+               r + p + (size_t)(flip ? hgt - 1 - row : row) * stride, (size_t)stride);
+    win16_log(h, "LoadBitmap '%s' %dx%d bpp=%d -> %04x", nm, w, hgt, bpp, (uint16_t)(0x6000 + id));
+    RETW((uint16_t)(0x6000 + id));
+    return 1;
+}
+
 /* --------------------------------------------------------------- registry */
 
 static const WinApi win16_api[] = {
@@ -1334,6 +1548,20 @@ static const WinApi win16_api[] = {
     {"MessageBeep", 2, api_MessageBeep},
     {"DialogBox", 12, api_DialogBox},
     {"EndDialog", 4, api_EndDialog},
+    {"SetRect", 12, api_SetRect},
+    {"SetRectEmpty", 4, api_SetRectEmpty},
+    {"IsRectEmpty", 4, api_IsRectEmpty},
+    {"PtInRect", 8, api_PtInRect},
+    {"IntersectRect", 12, api_IntersectRect},
+    {"IsWindowVisible", 2, api_IsWindowVisible},
+    {"GetWindowRect", 6, api_GetWindowRect},
+    {"SetDlgItemText", 8, api_SetDlgItemText},
+    {"GetDlgItemText", 10, api_GetDlgItemText},
+    {"SetDlgItemInt", 8, api_SetDlgItemInt},
+    {"GetDlgItemInt", 8, api_GetDlgItemInt},
+    {"MoveWindow", 12, api_MoveWindow},
+    {"AdjustWindowRect", 10, api_AdjustWindowRect},
+    {"LoadBitmap", 6, api_LoadBitmap},
     {NULL, 0, NULL}
 };
 

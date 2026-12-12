@@ -14,6 +14,10 @@ window manager.
 - Tested with Reversi and with the Windows 3.1 Tetris
   (`win3_TETRISS` from the Internet Archive): the game starts from its menu,
   pieces fall, keys move and rotate them, and the score panel updates.
+- Tested with WineMine in both builds from `win1winemine.zip` (ToastyTech):
+  `WINEMINE.EXE` for Windows 1.x/2.x and `WINEMNW3.EXE` for Windows 3.x. The
+  board draws, a click reveals tiles, a right click places a flag, both menus
+  open, and the About and Times dialogs show their text.
 
 ## Layout
 

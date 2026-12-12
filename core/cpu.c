@@ -379,6 +379,7 @@ static void dos_int21(Hlew *h) {
     case 0x4A:
         h->ax = 8; h->bx = 0; h->cf = 1; break;
     case 0x4C: /* exit */
+        win16_log(h, "DOS exit %d at %04x:%04x", h->ax & 0xFF, h->cs, h->ip);
         h->state = 2;
         break;
     case 0x0E: /* select disk */
@@ -395,7 +396,11 @@ static void do_int(Hlew *h, int n) {
         dos_int21(h);
         return;
     }
-    if (n == 0x20) { h->state = 2; return; }
+    if (n == 0x20) {
+        win16_log(h, "int 20 at %04x:%04x", h->cs, h->ip);
+        h->state = 2;
+        return;
+    }
     if (n == 0x3F) {
         /* Windows 3.x API entry. Programs normally have their calls patched
          * to thunks, so this is only a fallback: ignore the call. */

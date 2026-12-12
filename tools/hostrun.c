@@ -166,6 +166,16 @@ int main(int argc, char **argv) {
                     hlew_run(h, 2000000);
                 }
                 while (*p && *p != ',') p++;
+            } else if (strncmp(p, "rclick=", 7) == 0) {
+                int x, y;
+                if (sscanf(p + 7, "%d,%d", &x, &y) == 2) {
+                    printf("rclick %d,%d\n", x, y);
+                    hlew_mouse(h, x, y, 2);
+                    hlew_run(h, 2000000);
+                    hlew_mouse(h, x, y, 0);
+                    hlew_run(h, 2000000);
+                }
+                while (*p && *p != ',') p++;
             } else if (strncmp(p, "save=", 5) == 0) {
                 char path[256];
                 int i = 0;
