@@ -1,10 +1,13 @@
-*.o
-*.so
-*.apk
-android/app/build/
+# Signing keys never go into the repository.
+*.jks
+*.keystore
+*.p12
+deskhle-release.jks
+
+# Build output
 android/.gradle/
+android/app/build/
 android/app/.cxx/
-tools/android-sdk/
-tools/jdk-*/
-tools/gradle/
-ref/rev/
+android/build/
+build/
+android/*.apk
