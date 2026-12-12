@@ -227,3 +227,88 @@ struct Hlew {
     char logbuf[4096];
     int loglen;
 };
+
+/* memory */
+uint8_t mem_r8(Hlew *h, uint16_t seg, uint16_t off);
+void mem_w8(Hlew *h, uint16_t seg, uint16_t off, uint8_t v);
+uint16_t mem_r16(Hlew *h, uint16_t seg, uint16_t off);
+void mem_w16(Hlew *h, uint16_t seg, uint16_t off, uint16_t v);
+uint32_t mem_r32(Hlew *h, uint16_t seg, uint16_t off);
+void mem_w32(Hlew *h, uint16_t seg, uint16_t off, uint32_t v);
+uint8_t *mem_ptr(Hlew *h, uint16_t seg, uint16_t off);
+void mem_copyin(Hlew *h, uint16_t seg, uint16_t off, const void *src, int n);
+void mem_copyout(Hlew *h, uint16_t seg, uint16_t off, void *dst, int n);
+char *mem_cstr(Hlew *h, uint16_t seg, uint16_t off, char *buf, int buflen);
+
+/* cpu */
+int cpu_step(Hlew *h);
+void cpu_push(Hlew *h, uint16_t v);
+uint16_t cpu_pop(Hlew *h);
+int32_t call_guest(Hlew *h, uint16_t seg, uint16_t off, int nargs, const int16_t *args);
+
+/* thunks */
+int api_dispatch(Hlew *h);
+
+/* NE loader */
+int ne_load(Hlew *h, const uint8_t *image, size_t size);
+const uint8_t *ne_resource(Hlew *h, int type, int name_id, const char *name, int *len);
+
+/* GDI (gdi.c) */
+void gdi_fill(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
+void gdi_rect(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color, int thickness);
+void gdi_text(Hlew *h, Dc *dc, int x, int y, const char *s, uint32_t color, int bold);
+int gdi_text_width(const char *s, int bold);
+void gdi_line(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
+void gdi_bitblt(Hlew *h, Dc *dc, int dx, int dy, int w, int hgt, const uint8_t *bits, int stride);
+void gdi_bmp_draw(Hlew *h, Dc *dc, const GdiBmp *bmp, int x, int y, int w, int hgt);
+void gdi_bmp_fill(GdiBmp *bmp, uint32_t color);
+uint32_t gdi_dc_px(Hlew *h, Dc *dc, int x, int y);
+void gdi_dc_put(Hlew *h, Dc *dc, int x, int y, uint32_t color);
+extern const unsigned char hlew_font8x16[96 * 16];
+extern const unsigned char hlew_font8x16_bold[96 * 16];
+
+/* window manager (ui.c) */
+void ui_init(Hlew *h);
+void ui_compose(Hlew *h);
+void ui_invalidate(Hlew *h, uint16_t hwnd);
+void ui_post(Hlew *h, uint16_t hwnd, uint16_t msg, uint16_t wp, int32_t lp);
+int ui_next_msg(Hlew *h, Msg *m);
+int ui_peek_msg(Hlew *h, uint16_t hwnd, uint16_t min, uint16_t max, Msg *m, int *index);
+void ui_remove_msg(Hlew *h, int index);
+Hwnd *ui_find(Hlew *h, uint16_t hwnd);
+Hwnd *ui_window_at(Hlew *h, int x, int y, int *cx, int *cy);
+void ui_move_window(Hlew *h, Hwnd *w, int x, int y, int cx, int cy);
+uint16_t ui_create_window(Hlew *h, uint16_t parent, const char *cls, const char *title,
+                          int x, int y, int cx, int cy, uint32_t style, uint16_t menu);
+uint16_t ui_get_dc(Hlew *h, uint16_t hwnd);
+uint16_t ui_create_mem_dc(Hlew *h);
+void ui_release_dc(Hlew *h, uint16_t hdc);
+Dc *ui_dc(Hlew *h, uint16_t hdc);
+void ui_set_wndproc(Hlew *h, uint16_t hwnd, uint16_t seg, uint16_t off);
+int ui_register_class(Hlew *h, const char *name, uint16_t seg, uint16_t off, uint32_t bg,
+                      const char *menu_name, int menu_id);
+int ui_find_class(Hlew *h, const char *name, uint16_t *seg, uint16_t *off);
+uint32_t ui_class_bg(Hlew *h, const char *name);
+void ui_add_control(Hlew *h, uint16_t parent, int cls, int x, int y, int cx, int cy,
+                    uint16_t id, const char *text);
+void draw_controls(Hlew *h, Hwnd *w);
+int ui_dialog_run(Hlew *h, uint16_t inst, uint16_t tseg, uint16_t toff,
+                  uint16_t parent, uint16_t pseg, uint16_t poff);
+void ui_show_message(Hlew *h, const char *text, const char *caption);
+void ui_close_message(Hlew *h);
+
+/* menus (ui.c) */
+uint16_t ui_load_menu(Hlew *h, int name_id, const char *name);
+uint16_t ui_class_menu(Hlew *h, const char *cls);
+Menu *ui_menu(Hlew *h, uint16_t handle);
+void ui_set_window_menu(Hlew *h, Hwnd *w, uint16_t handle);
+int ui_menu_click(Hlew *h, int x, int y, int buttons);
+void ui_menu_close(Hlew *h);
+
+/* API registry */
+const WinApi *win16_lookup(const char *module, int ordinal);
+const char *win16_name_for(const char *module, int ordinal);
+void user_timers(Hlew *h);
+void win16_log(Hlew *h, const char *fmt, ...);
+
+#endif
