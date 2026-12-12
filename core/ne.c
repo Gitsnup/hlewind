@@ -1,4 +1,4 @@
-/* HLEWind - NE (New Executable) loader.
+/* DeskHLE - NE (New Executable) loader.
  *
  * Loads a 16-bit Windows 3.x module into the emulated 1 MiB address space,
  * applies its fixups, and binds every imported API call site to a thunk in
@@ -17,14 +17,16 @@ static uint32_t rd32(const uint8_t *p) {
 
 /* ------------------------------------------------------------- resources */
 
-static void res_name(Hlew *h, uint16_t ne, uint16_t nameoff, NeRes *r) {
+/* Names in the resource table are offsets from the start of the resource
+ * table itself, not from the NE header. */
+static void res_name(Hlew *h, size_t names, uint16_t nameoff, NeRes *r) {
     if (nameoff & 0x8000) {
         r->name_is_id = 1;
         r->name_id = (uint16_t)(nameoff & 0x7FFF);
         return;
     }
     {
-        size_t p = (size_t)ne + nameoff;
+        size_t p = names + nameoff;
         int ln;
         if (p >= h->image_size) return;
         ln = h->image[p];
@@ -41,12 +43,13 @@ static void load_resources(Hlew *h) {
     uint16_t ne = h->ne_off;
     const uint8_t *image = h->image;
     size_t size = h->image_size;
-    size_t p;
+    size_t p, names = 0;
     int shift;
 
     if ((size_t)ne + 0x26 > size) return;
     p = (size_t)ne + rd16(image + ne + 0x24);
     if (p + 2 > size) return;
+    names = p;
     shift = rd16(image + p);
     p += 2;
     if (shift < 0 || shift > 16) shift = 4;
@@ -67,11 +70,21 @@ static void load_resources(Hlew *h) {
             r->off = (uint16_t)(rd16(image + p) << shift);
             r->len = (uint16_t)(rd16(image + p + 2) << shift);
             r->flags = rd16(image + p + 4);
-            res_name(h, ne, rd16(image + p + 6), r);
+            res_name(h, names, rd16(image + p + 6), r);
             h->nres++;
             p += 12;
         }
     }
+}
+
+static int ci_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        int ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'a' && ca <= 'z') ca -= 32;
+        if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb) return 0;
+    }
+    return *a == *b;
 }
 
 const uint8_t *ne_resource(Hlew *h, int type, int name_id, const char *name, int *len) {
@@ -81,7 +94,7 @@ const uint8_t *ne_resource(Hlew *h, int type, int name_id, const char *name, int
         const NeRes *r = &h->res[i];
         if (r->type != type) continue;
         if (name) {
-            if (r->name_is_id || strcmp(r->name, name) != 0) continue;
+            if (r->name_is_id || !ci_equal(r->name, name)) continue;
         } else {
             if (!r->name_is_id || r->name_id != (uint16_t)name_id) continue;
         }
@@ -140,7 +153,7 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
     int segcount, modcount, sectorshift, segtab, modreftab, impnames, restab;
     int autodata, heap, stack;
     char modnames[32][16];
-    struct { int segno; uint16_t off; } ent[32];
+    struct { int segno; uint16_t off; } ent[512];
     int nentries = 0;
     int i;
 
@@ -269,7 +282,7 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
                 for (k = 0; k < count && p + 6 <= size; k++) {
                     int snum = image[p + 3];
                     uint16_t off = rd16(image + p + 4);
-                    if (nentries < 32) {
+                    if (nentries < (int)(sizeof(ent) / sizeof(ent[0]))) {
                         ent[nentries].segno = snum;
                         ent[nentries].off = off;
                         nentries++;
@@ -280,7 +293,7 @@ int ne_load(Hlew *h, const uint8_t *image, size_t size) {
                 int k;
                 for (k = 0; k < count && p + 4 <= size; k++) {
                     uint16_t off = rd16(image + p + 2);
-                    if (nentries < 32) {
+                    if (nentries < (int)(sizeof(ent) / sizeof(ent[0]))) {
                         ent[nentries].segno = seg;
                         ent[nentries].off = off;
                         nentries++;
