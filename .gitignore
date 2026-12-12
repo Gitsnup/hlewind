@@ -1,4 +1,5 @@
 # Signing keys never go into the repository.
+keys/
 *.jks
 *.keystore
 *.p12
