@@ -1,4 +1,4 @@
-/* HLEWind - machine: public API, run loop, guest callbacks, API thunks. */
+/* DeskHLE - machine: public API, run loop, guest callbacks, API thunks. */
 #include "hlew_int.h"
 #include <stdlib.h>
 #include <string.h>
@@ -174,10 +174,12 @@ int hlew_run(Hlew *h, int max_steps) {
     int i;
     if (!h) return 2;
     if (h->state == 2) return 2;
-    if (h->state == 0) return 0;
 
+    /* One call is one 16 ms frame. A program that waits in GetMessage is still
+     * woken by its timers, which is how a game advances without input. */
     h->clock_ms += 16;
     user_timers(h);
+    if (h->state == 0) return 0;
 
     for (i = 0; i < max_steps; i++) {
         if (h->state != 1) break;
