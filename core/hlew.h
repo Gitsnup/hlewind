@@ -1,4 +1,4 @@
-/* HLEWind core - High Level Emulation of 16-bit Windows programs.
+/* DeskHLE core - High Level Emulation of 16-bit Windows programs.
  *
  * The core is portable C99 with no dependencies. It runs one NE (New
  * Executable) module, interprets its 16-bit x86 code, and implements the
