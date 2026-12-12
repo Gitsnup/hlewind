@@ -10,13 +10,17 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
@@ -155,11 +159,7 @@ public class MainActivity extends Activity {
         box.addView(column, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        box.setOnClickListener(v -> start(e));
-        box.setOnLongClickListener(v -> {
-            askDelete(e);
-            return true;
-        });
+        box.setOnClickListener(v -> menu(e));
 
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -176,6 +176,82 @@ public class MainActivity extends Activity {
         i.putExtra(EmulatorActivity.EXTRA_DIR, e.dir.getAbsolutePath());
         i.putExtra(EmulatorActivity.EXTRA_EXE, e.exe);
         startActivity(i);
+    }
+
+    /* A tap on a program row opens this menu, not the program itself, so that
+     * the program can also be configured or removed. */
+    private void menu(Programs.Entry e) {
+        new AlertDialog.Builder(this)
+                .setTitle(e.title())
+                .setItems(new String[]{"Open", "Options", "Delete"}, (d, which) -> {
+                    if (which == 0) start(e);
+                    else if (which == 1) options(e);
+                    else askDelete(e);
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /* Options of one program: the key pad and the screen size. */
+    private void options(Programs.Entry e) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        TextView keyTitle = new TextView(this);
+        keyTitle.setText("KEY PAD");
+        keyTitle.setTextColor(0xFF7F8C99);
+        keyTitle.setTextSize(12);
+        box.addView(keyTitle);
+
+        final CheckBox keypad = new CheckBox(this);
+        keypad.setText("Show the on-screen key pad");
+        keypad.setTextColor(0xFFF2F2F2);
+        keypad.setTextSize(15);
+        keypad.setChecked(e.keypad);
+        box.addView(keypad);
+
+        TextView sizeTitle = new TextView(this);
+        sizeTitle.setText("SCREEN SIZE");
+        sizeTitle.setTextColor(0xFF7F8C99);
+        sizeTitle.setTextSize(12);
+        sizeTitle.setPadding(0, pad, 0, 0);
+        box.addView(sizeTitle);
+
+        final RadioGroup group = new RadioGroup(this);
+        String[] names = {"Auto", "Fit the whole screen", "Large"};
+        final int[] ids = new int[names.length];
+        for (int i = 0; i < names.length; i++) {
+            RadioButton b = new RadioButton(this);
+            b.setText(names[i]);
+            b.setTextColor(0xFFF2F2F2);
+            b.setTextSize(15);
+            b.setId(View.generateViewId());
+            ids[i] = b.getId();
+            group.addView(b);
+            if (i == e.screen) group.check(b.getId());
+        }
+        box.addView(group);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Options")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    e.keypad = keypad.isChecked();
+                    for (int i = 0; i < ids.length; i++) {
+                        if (ids[i] == group.getCheckedRadioButtonId()) e.screen = i;
+                    }
+                    try {
+                        Programs.save(e);
+                    } catch (IOException ex) {
+                        toast("could not save the options");
+                        return;
+                    }
+                    refresh();
+                    toast(e.keypad ? "options saved" : "options saved, key pad off");
+                })
+                .show();
     }
 
     private void askDelete(Programs.Entry e) {

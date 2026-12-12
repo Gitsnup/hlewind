@@ -26,12 +26,21 @@ import java.util.zip.ZipInputStream;
  */
 final class Programs {
 
-    /** First line of this file, inside the program folder, names the executable. */
+    /** First line of this file, inside the program folder, names the executable.
+     * The lines below it keep the options of the program. */
     static final String MANIFEST = "hlew.txt";
+
+    /* Screen size choices. AUTO is the old behaviour: fit in portrait and
+     * a little zoom in landscape. */
+    static final int SCREEN_AUTO = 0;
+    static final int SCREEN_FIT = 1;
+    static final int SCREEN_LARGE = 2;
 
     static final class Entry {
         final File dir;
         final String exe;   /* path inside the folder, '/' separated */
+        boolean keypad = true;          /* show the on-screen key pad */
+        int screen = SCREEN_AUTO;       /* how big to draw the screen */
 
         Entry(File dir, String exe) {
             this.dir = dir;
@@ -66,6 +75,13 @@ final class Programs {
         return d;
     }
 
+    /** Zoom over "fit" for a screen size choice. 0 means auto. */
+    static float zoom(int screen) {
+        if (screen == SCREEN_FIT) return 1f;
+        if (screen == SCREEN_LARGE) return 1.6f;
+        return 0f;
+    }
+
     private static int count(File dir) {
         File[] files = dir.listFiles();
         int n = 0;
@@ -93,26 +109,49 @@ final class Programs {
     static Entry read(File dir) {
         File manifest = new File(dir, MANIFEST);
         if (!manifest.isFile()) return null;
-        String exe = null;
+        Entry e = null;
         try (InputStream in = new FileInputStream(manifest)) {
             byte[] buf = new byte[1024];
             int n = in.read(buf);
             if (n > 0) {
-                exe = new String(buf, 0, n, "UTF-8").trim();
-                int nl = exe.indexOf('\n');
-                if (nl >= 0) exe = exe.substring(0, nl).trim();
+                for (String line : new String(buf, 0, n, "UTF-8").split("\n")) {
+                    line = line.trim();
+                    if (line.isEmpty()) continue;
+                    if (e == null) {
+                        e = new Entry(dir, line);
+                        continue;
+                    }
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) continue;
+                    String key = line.substring(0, eq).trim();
+                    String value = line.substring(eq + 1).trim();
+                    if (key.equals("keypad")) {
+                        e.keypad = !value.equals("0");
+                    } else if (key.equals("screen")) {
+                        try {
+                            e.screen = Integer.parseInt(value);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
             }
         } catch (IOException ignored) {
         }
-        if (exe == null || exe.isEmpty()) return null;
-        if (!new File(dir, exe).isFile()) return null;
-        return new Entry(dir, exe);
+        if (e == null || e.exe.isEmpty()) return null;
+        if (!new File(dir, e.exe).isFile()) return null;
+        return e;
+    }
+
+    /** Writes the executable name and the options of the program. */
+    static void save(Entry e) throws IOException {
+        String text = e.exe + "\nkeypad=" + (e.keypad ? "1" : "0") + "\nscreen=" + e.screen + "\n";
+        try (OutputStream out = new FileOutputStream(new File(e.dir, MANIFEST))) {
+            out.write(text.getBytes("UTF-8"));
+        }
     }
 
     static void setExe(File dir, String exe) throws IOException {
-        try (OutputStream out = new FileOutputStream(new File(dir, MANIFEST))) {
-            out.write((exe + "\n").getBytes("UTF-8"));
-        }
+        save(new Entry(dir, exe));
     }
 
     static void delete(Entry e) {

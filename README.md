@@ -23,6 +23,9 @@ window manager.
   program. The core is built as `libdeskhle.so` through the NDK. The program
   screen shows an on-screen key pad (arrows, Space, Enter, Esc, Tab) because a
   phone has no keyboard. A real keyboard also works when one is connected.
+  A tap on a program row opens a menu: Open, Options and Delete. The options
+  turn the key pad off per program and set the screen size (Auto, fit or
+  large). They are kept in the program folder.
 - `desktop/` - a CMake target that builds the same core with the host runner.
 - `tools/hostrun.c` - runs an `.EXE`, applies a small script of clicks and key
   presses, and writes the screen to a PNG. This is how the graphics are checked.

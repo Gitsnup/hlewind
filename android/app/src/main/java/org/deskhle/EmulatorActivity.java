@@ -51,7 +51,13 @@ public class EmulatorActivity extends Activity {
             return;
         }
         Programs.Entry entry = Programs.read(new File(dir));
-        if (entry != null && !entry.exe.equals(exe)) exe = entry.exe;
+        boolean keypad = true;
+        float zoom = 0f;
+        if (entry != null) {
+            if (!entry.exe.equals(exe)) exe = entry.exe;
+            keypad = entry.keypad;
+            zoom = Programs.zoom(entry.screen);
+        }
         title = exe;
         int dot = title.lastIndexOf('.');
         if (dot > 0) title = title.substring(0, dot);
@@ -85,13 +91,14 @@ public class EmulatorActivity extends Activity {
         root.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         view = new ScreenView(this);
+        view.setZoom(zoom);
         view.setTouchListener((x, y, buttons) -> {
             synchronized (lock) {
                 if (core != 0 && running) Native.mouse(core, x, y, buttons);
             }
         });
         root.addView(view, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        addKeyPad(root, pad);
+        if (keypad) addKeyPad(root, pad);
 
         setContentView(root);
         startEmulator(new File(dir, exe));

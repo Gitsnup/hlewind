@@ -22,6 +22,8 @@ class ScreenView extends View {
 
     private Bitmap bitmap;
     private int[] frame = new int[W * H];
+    /* Extra zoom over "fit". 0 keeps the auto choice below. */
+    private float zoom = 0f;
     private final Paint paint = new Paint();
     private final Rect src = new Rect(0, 0, W, H);
     private final Rect dst = new Rect();
@@ -38,6 +40,12 @@ class ScreenView extends View {
 
     void setTouchListener(TouchListener l) {
         this.listener = l;
+    }
+
+    /** 0 = fit in portrait and zoom in landscape; 1 = fit; more = larger. */
+    void setZoom(float zoom) {
+        this.zoom = zoom;
+        invalidate();
     }
 
     /** Called on the UI thread with a frame copied from the core. */
@@ -63,7 +71,7 @@ class ScreenView extends View {
         /* Zoom only when the screen is wider than tall. In portrait the whole
          * 640x480 desktop must stay visible, so fit it without cropping. */
         float fit = Math.min((float) vw / bw, (float) vh / bh);
-        scale = vw > vh ? fit * ZOOM : fit;
+        scale = zoom > 0f ? fit * zoom : (vw > vh ? fit * ZOOM : fit);
         int dw = Math.round(bw * scale);
         int dh = Math.round(bh * scale);
         offX = (vw - dw) / 2f;
