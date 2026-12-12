@@ -774,8 +774,9 @@ void hlew_mouse(Hlew *h, int x, int y, int buttons) {
     h->mouse_y = y;
 
     if (h->mbox_active) {
-        if (h->mouse_btn != buttons && !(buttons & 1)) {
-            /* released: accept */
+        if (!(buttons & 1) && (h->mouse_btn & 1)) {
+            if (h->mbox_armed) h->mbox_armed = 0;   /* the press that opened it */
+            else ui_close_message(h);
         }
         h->mouse_btn = buttons;
         h->state = 1;
@@ -784,6 +785,14 @@ void hlew_mouse(Hlew *h, int x, int y, int buttons) {
 
     if (ui_menu_click(h, x, y, buttons)) {
         h->mouse_btn = buttons;
+        h->state = 1;
+        if (buttons & 1) h->menu_swallow_up = 1;
+        return;
+    }
+    if (!buttons && h->menu_swallow_up) {
+        /* the release of a menu press belongs to the menu, not to the window */
+        h->menu_swallow_up = 0;
+        h->mouse_btn = 0;
         h->state = 1;
         return;
     }
@@ -947,6 +956,7 @@ void ui_show_message(Hlew *h, const char *text, const char *caption) {
     h->mbox_text[n] = 0;
     copy_text(h->mbox_cap, sizeof(h->mbox_cap), caption);
     h->mbox_active = 1;
+    h->mbox_armed = (h->mouse_btn & 1) ? 1 : 0;
     ui_compose(h);
 }
 

@@ -222,7 +222,8 @@ struct Hlew {
     uint16_t menu_hwnd;         /* window whose menu popup is open */
     int menu_top;               /* open popup index, -1 = none */
     int menu_hover;             /* highlighted row in the open popup */
-    int mbox_armed;             /* message box saw a press, waits for release */
+    int menu_swallow_up;        /* a menu press owns the next release */
+    int mbox_armed;             /* the box opened under a pressed button */
 
     char logbuf[4096];
     int loglen;

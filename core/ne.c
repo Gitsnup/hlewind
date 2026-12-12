@@ -83,10 +83,10 @@ static void load_resources(Hlew *h) {
  * finds them as it does in the older build. */
 static void load_names(Hlew *h) {
     size_t i;
-    for (i = 0; i + 9 < h->image_size; i++) {
+    for (i = 0; i + 2 <= h->image_size; i++) {
         const uint8_t *p = h->image + i;
         int len = rd16(p), type, id, n, k;
-        if (len < 9 || len > 40) continue;
+        if (len < 9 || len > 40 || i + (size_t)len > h->image_size) continue;
         type = rd16(p + 2) & 0x7FFF;
         if (type < 1 || type > 0x10) continue;
         id = rd16(p + 4);

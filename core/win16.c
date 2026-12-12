@@ -293,16 +293,13 @@ static int api_CreatePen(Hlew *h, uint16_t *args) {
 }
 static int api_DeleteObject(Hlew *h, uint16_t *args) {
     uint16_t obj = (uint16_t)args[0];
-    win16_log(h, "DeleteObject %04x", obj);
     if (obj >= 0x6000 && obj < 0x6010) {
         int id = obj - 0x6000;
         if (h->bmp[id].bits) free(h->bmp[id].bits);
         memset(&h->bmp[id], 0, sizeof(GdiBmp));
     }
     if (obj >= 0x4000 && obj < 0x4000 + 16) {
-        int id = obj - 0x4000;
-        if (h->bmp[id].bits) free(h->bmp[id].bits);
-        memset(&h->bmp[id], 0, sizeof(GdiBmp));
+        h->pen_color[obj - 0x4000] = 0;     /* a pen, not a bitmap */
     }
     if (obj >= 0x2000 && obj < 0x2010) {
         int id = obj - 0x2000;
@@ -490,9 +487,10 @@ static int api_BitBlt(Hlew *h, uint16_t *args) {
     uint32_t rop = DW(8);
     int i, j;
 
-    win16_log(h, "BitBlt dst=%04x %d,%d %dx%d src=%04x %d,%d rop=%08lx",
-              (uint16_t)args[0], x, y, cx, cy, (uint16_t)args[5], sx, sy,
-              (unsigned long)rop);
+    if (getenv("HLEW_BLT"))
+        win16_log(h, "BitBlt dst=%04x %d,%d %dx%d src=%04x %d,%d rop=%08lx",
+                  (uint16_t)args[0], x, y, cx, cy, (uint16_t)args[5], sx, sy,
+                  (unsigned long)rop);
     if (!dst) { RETW(0); return 1; }
     if (cx < 0) { x += cx; cx = -cx; }
     if (cy < 0) { y += cy; cy = -cy; }
@@ -911,36 +909,15 @@ static int api_DefWindowProc(Hlew *h, uint16_t *args) {
     default: RETW(0); return 1;
     }
 }
-/* A popup that waits for one tap. Returns 0 while the box is up, so the
- * caller can retry the API, and 1 once the tap is released. */
-static int popup_wait(Hlew *h) {
-    if (h->mouse_btn & 1) {
-        h->mbox_armed = 1;
-        h->state = 0;
-        return 0;
-    }
-    if (!h->mbox_armed) {
-        h->state = 0;
-        return 0;
-    }
-    h->mbox_active = 0;
-    h->mbox_armed = 0;
-    ui_close_message(h);
-    return 1;
-}
-
+/* The box is drawn by the emulator, not by the program, so the call returns at
+ * once with IDOK and a tap only closes the box. A program that waits inside a
+ * dialog would otherwise stop the whole machine. */
 static int api_MessageBox(Hlew *h, uint16_t *args) {
     char text[512], caption[128];
     mem_cstr(h, PSEG(1), OFF(1), text, sizeof(text));
     mem_cstr(h, PSEG(3), OFF(3), caption, sizeof(caption));
-    if (!h->mbox_active) {
-        win16_log(h, "MessageBox text='%s' caption='%s'", text, caption);
-        ui_show_message(h, text, caption[0] ? caption : "DeskHLE");
-        h->mbox_armed = 0;
-        h->state = 0;
-        return 0;   /* wait for the tap, then return */
-    }
-    if (!popup_wait(h)) return 0;
+    win16_log(h, "MessageBox text='%s' caption='%s'", text, caption);
+    ui_show_message(h, text, caption[0] ? caption : "DeskHLE");
     RETW(1);
     return 1;
 }
@@ -1165,28 +1142,35 @@ static int dialog_str(const uint8_t *r, int len, int p, char *out, int cap) {
     return p + 1;
 }
 
+/* The text of a dialog is the text of its controls, in template order. Walk the
+ * control list instead of scanning for printable bytes: the bytes after the
+ * last string are not text. */
 static void dialog_text(const uint8_t *r, int len, char *title, int tcap,
                         char *body, int bcap) {
     int p = 5;                  /* style dword, control count byte */
-    int b = 0;
+    int b = 0, nctl, i;
+    nctl = r[4];
     p += 8;                     /* x, y, cx, cy */
     p = dialog_str(r, len, p, NULL, 0);     /* menu */
     p = dialog_str(r, len, p, NULL, 0);     /* class */
     p = dialog_str(r, len, p, title, tcap);
-    while (p < len) {
-        int start, end, k, m;
-        while (p < len && (r[p] < 32 || r[p] > 126)) p++;
-        start = p;
-        while (p < len && r[p] >= 32 && r[p] <= 126) p++;
-        end = p;
-        m = end - start;
-        if (m < 3) continue;
-        if (b + m + 2 >= bcap) break;
-        for (k = 0; k < m; k++) body[b++] = (char)r[start + k];
-        body[b++] = '\n';
+    body[0] = 0;
+    /* A Win 1 control is x, y, cx, cy, id, style dword, one class byte, text,
+     * then the length of its creation data. The style comes after the id, not
+     * before the position as in the later format. */
+    for (i = 0; i < nctl && p + 15 <= len; i++) {
+        char txt[128];
+        int cls;
+        p += 14;                /* x, y, cx, cy, id, style */
+        cls = r[p];
+        if (cls >= 0x80) p += 1;                /* class ordinal */
+        else p = dialog_str(r, len, p, NULL, 0); /* class name */
+        p = dialog_str(r, len, p, txt, sizeof(txt));
+        p += 1;                 /* one byte of creation data length */
+        if (cls != 0x80 && txt[0] && b + (int)strlen(txt) + 2 < bcap)
+            b += snprintf(body + b, (size_t)(bcap - b), "%s\n", txt);
     }
     if (b) body[b - 1] = 0;
-    else snprintf(body, (size_t)bcap, "%s", "");
 }
 
 static int api_DialogBox(Hlew *h, uint16_t *args) {
@@ -1195,24 +1179,19 @@ static int api_DialogBox(Hlew *h, uint16_t *args) {
     int len = 0;
     char title[64];
 
-    if (!h->mbox_active) {
-        if (PSEG(1) == 0) {
-            r = ne_resource(h, 5, (int)OFF(1), NULL, &len);
-        } else {
-            char nm[32];
-            mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
-            r = ne_resource(h, 5, 0, nm, &len);
-        }
-        title[0] = 0;
-        if (r) dialog_text(r, len, title, sizeof(title), body, sizeof(body));
-        if (!title[0]) snprintf(title, sizeof(title), "%s", "Dialog");
-        if (!body[0]) snprintf(body, sizeof(body), "%s", "This program opens a dialog.");
-        ui_show_message(h, body, title);
-        h->mbox_armed = 0;
-        h->state = 0;
-        return 0;
+    if (PSEG(1) == 0) {
+        r = ne_resource(h, 5, (int)OFF(1), NULL, &len);
+    } else {
+        char nm[32];
+        mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
+        r = ne_resource(h, 5, 0, nm, &len);
     }
-    if (!popup_wait(h)) return 0;
+    title[0] = 0;
+    if (r) dialog_text(r, len, title, sizeof(title), body, sizeof(body));
+    if (!title[0]) snprintf(title, sizeof(title), "%s", "Dialog");
+    if (!body[0]) snprintf(body, sizeof(body), "%s", "This program opens a dialog.");
+    win16_log(h, "DialogBox '%s'", title);
+    ui_show_message(h, body, title);
     RETW(1);
     return 1;
 }
@@ -1306,43 +1285,7 @@ static int api_GetWindowRect(Hlew *h, uint16_t *args) {
         r.bottom = (int16_t)(w->y + w->cy);
         write_rect(h, PSEG(1), OFF(1), &r);
     }
-    RETW(1);
-    return 1;
-}
-static Control *find_control(Hlew *h, uint16_t dlg, int id) {
-    int i;
-    for (i = 0; i < h->nctl; i++)
-        if (h->ctl[i].parent == dlg && h->ctl[i].id == (uint16_t)id) return &h->ctl[i];
-    return NULL;
-}
-static int api_SetDlgItemText(Hlew *h, uint16_t *args) {
-    Control *c = find_control(h, (uint16_t)args[0], W(1));
-    if (c) mem_cstr(h, PSEG(2), OFF(2), c->text, sizeof(c->text));
-    RETW(c != NULL);
-    return 1;
-}
-static int api_GetDlgItemText(Hlew *h, uint16_t *args) {
-    Control *c = find_control(h, (uint16_t)args[0], W(1));
-    int cap = W(4), n;
-    if (!c || cap <= 0) { RETW(0); return 1; }
-    n = (int)strlen(c->text);
-    if (n > cap - 1) n = cap - 1;
-    mem_copyin(h, PSEG(2), OFF(2), c->text, (size_t)(n + 1));
-    RETW(n);
-    return 1;
-}
-static int api_SetDlgItemInt(Hlew *h, uint16_t *args) {
-    Control *c = find_control(h, (uint16_t)args[0], W(1));
-    if (c) snprintf(c->text, sizeof(c->text), "%d", (int16_t)W(2));
-    RETW(c != NULL);
-    return 1;
-}
-static int api_GetDlgItemInt(Hlew *h, uint16_t *args) {
-    Control *c = find_control(h, (uint16_t)args[0], W(1));
-    int v = 0;
-    if (c) v = atoi(c->text);
-    if (PSEG(2) && OFF(2)) mem_w16(h, PSEG(2), OFF(2), 1);
-    RETW(v);
+    RETW(w != NULL);
     return 1;
 }
 static int api_IsWindowVisible(Hlew *h, uint16_t *args) {
@@ -1391,10 +1334,17 @@ static int api_LoadBitmap(Hlew *h, uint16_t *args) {
     char nm[32];
 
     /* A Win 1 program passes the resource name as a near pointer: the segment
-     * word is 0 and the offset counts from DS. */
+     * word is 0 and the offset counts from DS. MAKEINTRESOURCE(id) has the same
+     * shape, so a small offset that does not point at text is an id. */
     if (PSEG(1) == 0) {
-        mem_cstr(h, h->ds, OFF(1), nm, sizeof(nm));
-        r = ne_resource(h, 2, 0, nm, &len);
+        int c0 = OFF(1) ? mem_r8(h, h->ds, OFF(1)) : 0;
+        if (c0 >= 32 && c0 <= 126) {
+            mem_cstr(h, h->ds, OFF(1), nm, sizeof(nm));
+            r = ne_resource(h, 2, 0, nm, &len);
+        } else {
+            snprintf(nm, sizeof(nm), "#%d", OFF(1));
+            r = ne_resource(h, 2, (int)OFF(1), NULL, &len);
+        }
     } else {
         mem_cstr(h, PSEG(1), OFF(1), nm, sizeof(nm));
         r = ne_resource(h, 2, 0, nm, &len);
@@ -1408,11 +1358,15 @@ static int api_LoadBitmap(Hlew *h, uint16_t *args) {
         bpp = (int)(r[14] | (r[15] << 8));
         p = 40;
         stride = (((w * (bpp ? bpp : 1)) + 31) / 32) * 4;
-        if (bpp == 1 && p + 8 <= len) {
-            bg = (uint32_t)r[p] | ((uint32_t)r[p + 1] << 8) | ((uint32_t)r[p + 2] << 16);
-            p += 4;
-            fg = (uint32_t)r[p] | ((uint32_t)r[p + 1] << 8) | ((uint32_t)r[p + 2] << 16);
-            p += 4;
+        if (bpp > 0 && bpp <= 8) {
+            int ncol = 1 << bpp;
+            if (p + ncol * 4 <= len) {
+                if (bpp == 1) {
+                    bg = (uint32_t)r[p] | ((uint32_t)r[p + 1] << 8) | ((uint32_t)r[p + 2] << 16);
+                    fg = (uint32_t)r[p + 4] | ((uint32_t)r[p + 5] << 8) | ((uint32_t)r[p + 6] << 16);
+                }
+                p += ncol * 4;      /* the colour table is not part of the bits */
+            }
         }
     } else {
         /* Win 1: version, width, height, bytes per row, planes, bits, unused. */
@@ -1555,10 +1509,6 @@ static const WinApi win16_api[] = {
     {"IntersectRect", 12, api_IntersectRect},
     {"IsWindowVisible", 2, api_IsWindowVisible},
     {"GetWindowRect", 6, api_GetWindowRect},
-    {"SetDlgItemText", 8, api_SetDlgItemText},
-    {"GetDlgItemText", 10, api_GetDlgItemText},
-    {"SetDlgItemInt", 8, api_SetDlgItemInt},
-    {"GetDlgItemInt", 8, api_GetDlgItemInt},
     {"MoveWindow", 12, api_MoveWindow},
     {"AdjustWindowRect", 10, api_AdjustWindowRect},
     {"LoadBitmap", 6, api_LoadBitmap},

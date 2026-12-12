@@ -54,6 +54,7 @@ int32_t call_guest(Hlew *h, uint16_t seg, uint16_t off, int nargs, const int16_t
         int r = cpu_step(h);
         if (r == 2) break;
         if (h->state == 2) break;
+        if (h->state == 0) break;   /* the guest waits: do not spin on it */
         if (h->cs == SEL_CALLBACK) break;
     }
     ret_seg = h->cs;
