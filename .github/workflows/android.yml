@@ -47,10 +47,10 @@ jobs:
 
       - name: Check that the real core was linked
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "libhlew.so"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "libdeskhle.so"
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: HLEWind-debug-apk
+          name: DeskHLE-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

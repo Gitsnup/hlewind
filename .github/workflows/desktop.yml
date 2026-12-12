@@ -1,0 +1,59 @@
+name: Desktop
+
+on:
+  push:
+    paths:
+      - "core/**"
+      - "tools/**"
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "core/**"
+      - "tools/**"
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build for ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S desktop -B build
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -e
+          BIN=$(find build -type f \( -name deskhle -o -name deskhle.exe \) | head -n 1)
+          if [ -z "$BIN" ]; then
+            echo "no desktop binary was built"
+            exit 1
+          fi
+          # No arguments: the runner prints its usage line and fails.
+          if "$BIN"; then
+            echo "the runner must fail without arguments"
+            exit 1
+          fi
+          echo "smoke test passed: $BIN"
+
+      - name: Upload the desktop build
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskHLE-desktop-${{ matrix.os }}
+          path: |
+            build/deskhle
+            build/deskhle.exe
+            build/Release/deskhle.exe
+          if-no-files-found: error
