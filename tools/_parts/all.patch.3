@@ -1,0 +1,197 @@
++Java_org_deskhle_Native_run(JNIEnv *env, jclass cls, jlong handle, jint maxSteps)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     if (!h) return 2;
+@@ -25,28 +25,28 @@ Java_org_hlewind_Native_run(JNIEnv *env, jclass cls, jlong handle, jint maxSteps
+ }
+ 
+ JNIEXPORT jint JNICALL
+-Java_org_hlewind_Native_width(JNIEnv *env, jclass cls, jlong handle)
++Java_org_deskhle_Native_width(JNIEnv *env, jclass cls, jlong handle)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     return h ? (jint)hlew_screen_w(h) : 0;
+ }
+ 
+ JNIEXPORT jint JNICALL
+-Java_org_hlewind_Native_height(JNIEnv *env, jclass cls, jlong handle)
++Java_org_deskhle_Native_height(JNIEnv *env, jclass cls, jlong handle)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     return h ? (jint)hlew_screen_h(h) : 0;
+ }
+ 
+ JNIEXPORT jint JNICALL
+-Java_org_hlewind_Native_dirty(JNIEnv *env, jclass cls, jlong handle)
++Java_org_deskhle_Native_dirty(JNIEnv *env, jclass cls, jlong handle)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     return h ? (jint)hlew_take_dirty(h) : 0;
+ }
+ 
+ JNIEXPORT void JNICALL
+-Java_org_hlewind_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray out)
++Java_org_deskhle_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray out)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     if (!h || !out) return;
+@@ -68,14 +68,21 @@ Java_org_hlewind_Native_screen(JNIEnv *env, jclass cls, jlong handle, jintArray
+ }
+ 
+ JNIEXPORT void JNICALL
+-Java_org_hlewind_Native_mouse(JNIEnv *env, jclass cls, jlong handle, jint x, jint y, jint buttons)
++Java_org_deskhle_Native_mouse(JNIEnv *env, jclass cls, jlong handle, jint x, jint y, jint buttons)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     if (h) hlew_mouse(h, (int)x, (int)y, (int)buttons);
+ }
+ 
+ JNIEXPORT void JNICALL
+-Java_org_hlewind_Native_close(JNIEnv *env, jclass cls, jlong handle)
++Java_org_deskhle_Native_key(JNIEnv *env, jclass cls, jlong handle, jint vk, jint down)
++{
++    Hlew *h = (Hlew *)(intptr_t)handle;
++    if (h) hlew_key(h, (int)vk, (int)down);
++}
++
++JNIEXPORT void JNICALL
++Java_org_deskhle_Native_close(JNIEnv *env, jclass cls, jlong handle)
+ {
+     Hlew *h = (Hlew *)(intptr_t)handle;
+     if (h) hlew_close(h);
+diff --git a/android/app/src/main/cpp/core_stub.c b/android/app/src/main/cpp/core_stub.c
+index 3996b61c..4b0fa4ec 100644
+--- a/android/app/src/main/cpp/core_stub.c
++++ b/android/app/src/main/cpp/core_stub.c
+@@ -19,7 +19,7 @@ Hlew *hlew_open(const uint8_t *image, size_t size)
+     (void)image; (void)size;
+     Hlew *h = (Hlew *)calloc(1, sizeof(Hlew));
+     if (!h) return NULL;
+-    strcpy(h->title, "HLEWind stub core");
++    strcpy(h->title, "DeskHLE stub core");
+     for (int y = 0; y < HLEW_SCREEN_H; y++) {
+         for (int x = 0; x < HLEW_SCREEN_W; x++) {
+             int check = ((x / 16) + (y / 16)) & 1;
+diff --git a/android/app/src/main/java/org/hlewind/EmulatorActivity.java b/android/app/src/main/java/org/deskhle/EmulatorActivity.java
+similarity index 74%
+rename from android/app/src/main/java/org/hlewind/EmulatorActivity.java
+rename to android/app/src/main/java/org/deskhle/EmulatorActivity.java
+index 0d5e84ef..5077ac9c 100644
+--- a/android/app/src/main/java/org/hlewind/EmulatorActivity.java
++++ b/android/app/src/main/java/org/deskhle/EmulatorActivity.java
+@@ -1,4 +1,4 @@
+-package org.hlewind;
++package org.deskhle;
+ 
+ import android.app.Activity;
+ import android.graphics.Typeface;
+@@ -6,6 +6,7 @@ import android.os.Bundle;
+ import android.os.SystemClock;
+ import android.util.TypedValue;
+ import android.view.Gravity;
++import android.view.KeyEvent;
+ import android.view.WindowManager;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+@@ -116,7 +117,7 @@ public class EmulatorActivity extends Activity {
+         }
+         status.setText("");
+         running = true;
+-        thread = new Thread(this::loop, "hlewind-core");
++        thread = new Thread(this::loop, "deskhle-core");
+         thread.start();
+     }
+ 
+@@ -153,6 +154,48 @@ public class EmulatorActivity extends Activity {
+         }
+     }
+ 
++    /* Hardware keys go to the program's active window, as Windows would send
++     * them. A game like Tetris needs the arrow keys and space. */
++    @Override
++    public boolean dispatchKeyEvent(KeyEvent e) {
++        int vk = mapKey(e.getKeyCode());
++        int action = e.getAction();
++        if (vk != 0 && (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)) {
++            synchronized (lock) {
++                if (core != 0 && running) Native.key(core, vk, action == KeyEvent.ACTION_DOWN ? 1 : 0);
++            }
++            return true;
++        }
++        return super.dispatchKeyEvent(e);
++    }
++
++    private static int mapKey(int code) {
++        switch (code) {
++            case KeyEvent.KEYCODE_DPAD_UP: return 0x26;
++            case KeyEvent.KEYCODE_DPAD_DOWN: return 0x28;
++            case KeyEvent.KEYCODE_DPAD_LEFT: return 0x25;
++            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0x27;
++            case KeyEvent.KEYCODE_SPACE: return 0x20;
++            case KeyEvent.KEYCODE_ENTER: return 0x0D;
++            case KeyEvent.KEYCODE_ESCAPE: return 0x1B;
++            case KeyEvent.KEYCODE_TAB: return 0x09;
++            case KeyEvent.KEYCODE_DEL: return 0x08;
++            case KeyEvent.KEYCODE_FORWARD_DEL: return 0x2E;
++            case KeyEvent.KEYCODE_MOVE_HOME: return 0x24;
++            case KeyEvent.KEYCODE_MOVE_END: return 0x23;
++            case KeyEvent.KEYCODE_PAGE_UP: return 0x21;
++            case KeyEvent.KEYCODE_PAGE_DOWN: return 0x22;
++            default: break;
++        }
++        if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F12)
++            return 0x70 + (code - KeyEvent.KEYCODE_F1);
++        if (code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z)
++            return 0x41 + (code - KeyEvent.KEYCODE_A);
++        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9)
++            return 0x30 + (code - KeyEvent.KEYCODE_0);
++        return 0;
++    }
++
+     @Override
+     protected void onDestroy() {
+         running = false;
+diff --git a/android/app/src/main/java/org/hlewind/ExecutableIcon.java b/android/app/src/main/java/org/deskhle/ExecutableIcon.java
+similarity index 99%
+rename from android/app/src/main/java/org/hlewind/ExecutableIcon.java
+rename to android/app/src/main/java/org/deskhle/ExecutableIcon.java
+index ca3d87d0..674a4ebf 100644
+--- a/android/app/src/main/java/org/hlewind/ExecutableIcon.java
++++ b/android/app/src/main/java/org/deskhle/ExecutableIcon.java
+@@ -1,4 +1,4 @@
+-package org.hlewind;
++package org.deskhle;
+ 
+ import android.content.Context;
+ import android.graphics.Bitmap;
+diff --git a/android/app/src/main/java/org/hlewind/MainActivity.java b/android/app/src/main/java/org/deskhle/MainActivity.java
+similarity index 98%
+rename from android/app/src/main/java/org/hlewind/MainActivity.java
+rename to android/app/src/main/java/org/deskhle/MainActivity.java
+index ae008e12..e7b5d95b 100644
+--- a/android/app/src/main/java/org/hlewind/MainActivity.java
++++ b/android/app/src/main/java/org/deskhle/MainActivity.java
+@@ -1,4 +1,4 @@
+-package org.hlewind;
++package org.deskhle;
+ 
+ import android.app.Activity;
+ import android.app.AlertDialog;
+@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
+         root.setBackgroundColor(0xFF15181C);
+ 
+         TextView title = new TextView(this);
+-        title.setText("HLEWind");
++        title.setText("DeskHLE");
+         title.setTextColor(0xFFF2F2F2);
+         title.setTextSize(26);
+         title.setPadding(pad, pad, pad, 0);
+@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
+                 toast(text);
+                 refresh();
+             });
+-        }, "hlewind-import").start();
++        }, "deskhle-import").start();
+     }
+ 
+     private void importZip(Uri uri, String name) {
