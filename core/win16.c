@@ -64,6 +64,12 @@ static uint32_t sys_color(int idx) {
     return table[idx];
 }
 
+/* Fonts made by CreateFont. Stock fonts use 0x3200..0x3203; these use the
+ * next four handles. The core has one built-in face, so a created font only
+ * carries its size and weight. */
+typedef struct { int height; int bold; int used; } FontObj;
+static FontObj fonts[4];
+
 static int api_SetBkMode(Hlew *h, uint16_t *args) {
     Dc *dc = ui_dc(h, (uint16_t)args[0]);
     if (dc) dc->bk_mode = W(1);
@@ -181,8 +187,8 @@ static int api_TextOut(Hlew *h, uint16_t *args) {
         /* OPAQUE text also fills the character cells with the background
          * colour; several programs use that instead of a rectangle. */
         if (dc->bk_mode == 2) {
-            int w = gdi_text_width(buf, 0);
-            gdi_fill(h, dc, x, y, x + w, y + 16, dc->bk_color);
+            int w = gdi_text_dc_width(dc, buf);
+            gdi_fill(h, dc, x, y, x + w, y + 16 * gdi_font_scale(dc), dc->bk_color);
         }
         gdi_text(h, dc, x, y, buf, dc->text_color, 0);
     }
@@ -203,9 +209,16 @@ static int api_SelectObject(Hlew *h, uint16_t *args) {
             old = dc->pen;
             dc->pen = obj;
             dc->pen_color = h->pen_color[obj - 0x3100];
-        } else if (obj >= 0x3200 && obj < 0x3204) {
+        } else if (obj >= 0x3200 && obj < 0x3208) {
             old = dc->font;
             dc->font = obj;
+            if (obj >= 0x3204 && fonts[obj - 0x3204].used) {
+                dc->font_height = fonts[obj - 0x3204].height;
+                dc->font_bold = fonts[obj - 0x3204].bold;
+            } else {
+                dc->font_height = 16;
+                dc->font_bold = 0;
+            }
         } else if (obj >= 0x2000 && obj < 0x2010) {
             old = dc->brush;
             dc->brush = obj;
@@ -300,6 +313,9 @@ static int api_DeleteObject(Hlew *h, uint16_t *args) {
     }
     if (obj >= 0x4000 && obj < 0x4000 + 16) {
         h->pen_color[obj - 0x4000] = 0;     /* a pen, not a bitmap */
+    }
+    if (obj >= 0x3204 && obj < 0x3208) {
+        fonts[obj - 0x3204].used = 0;
     }
     if (obj >= 0x2000 && obj < 0x2010) {
         int id = obj - 0x2000;
@@ -1399,6 +1415,162 @@ static int api_LoadBitmap(Hlew *h, uint16_t *args) {
     return 1;
 }
 
+/* Polygon(hdc, lpPoints, nCount): a closed filled shape. The candles of the
+ * Cake sample are polygons inside a small bitmap. */
+static int api_Polygon(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint16_t seg = PSEG(1), off = OFF(1);
+    int n = W(3), i, j;
+    int16_t px[32], py[32];
+
+    if (n > 32) n = 32;
+    if (!dc || n < 2) { RETW(0); return 1; }
+    for (i = 0; i < n; i++) {
+        px[i] = (int16_t)mem_r16(h, seg, (uint16_t)(off + i * 4));
+        py[i] = (int16_t)mem_r16(h, seg, (uint16_t)(off + i * 4 + 2));
+    }
+    {
+        int miny = py[0], maxy = py[0];
+        for (i = 1; i < n; i++) {
+            if (py[i] < miny) miny = py[i];
+            if (py[i] > maxy) maxy = py[i];
+        }
+        for (j = miny; j <= maxy; j++) {
+            int xs[32], cnt = 0, a, b;
+            for (i = 0; i < n; i++) {
+                int k = (i + 1) % n;
+                int y1 = py[i], y2 = py[k];
+                if ((y1 <= j && y2 > j) || (y2 <= j && y1 > j)) {
+                    long x = px[i] + (long)(j - y1) * (px[k] - px[i]) / (y2 - y1);
+                    if (cnt < 32) xs[cnt++] = (int)x;
+                }
+            }
+            for (a = 1; a < cnt; a++) {
+                int v = xs[a];
+                for (b = a - 1; b >= 0 && xs[b] > v; b--) xs[b + 1] = xs[b];
+                xs[b + 1] = v;
+            }
+            for (a = 0; a + 1 < cnt; a += 2)
+                gdi_fill(h, dc, xs[a], j, xs[a + 1], j + 1, dc->brush_color);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        int k = (i + 1) % n;
+        gdi_line(h, dc, px[i], py[i], px[k], py[k], dc->pen_color);
+    }
+    RETW(1);
+    return 1;
+}
+
+/* CreateFont(height, width, ..., weight, ..., face). The core has one face,
+ * so only the height and the weight are kept. */
+static int api_CreateFont(Hlew *h, uint16_t *args) {
+    int i, height = SP(0), weight = W(4);
+    (void)h;
+    for (i = 0; i < 4; i++) if (!fonts[i].used) break;
+    if (i >= 4) { RETW(0); return 1; }
+    if (height < 0) height = -height;
+    fonts[i].used = 1;
+    fonts[i].height = height > 0 ? height : 16;
+    fonts[i].bold = weight >= 600;
+    RETW((uint16_t)(0x3204 + i));
+    return 1;
+}
+
+/* OffsetRect(lprc, dx, dy) changes the rectangle in the caller's memory. */
+static int api_OffsetRect(Hlew *h, uint16_t *args) {
+    uint16_t seg = PSEG(0), off = OFF(0);
+    int dx = SP(2), dy = SP(3), i;
+    for (i = 0; i < 4; i++) {
+        int16_t v = (int16_t)mem_r16(h, seg, (uint16_t)(off + i * 2));
+        mem_w16(h, seg, (uint16_t)(off + i * 2), (uint16_t)(v + (i & 1 ? dy : dx)));
+    }
+    RETW(1);
+    return 1;
+}
+
+/* DrawText(hdc, lpText, nCount, lpRect, wFormat). The core font has one size,
+ * so DT_CENTER, DT_RIGHT, DT_VCENTER and DT_WORDBREAK are honoured. */
+static int api_DrawText(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    int n = (int16_t)args[3];
+    int fmt = W(6);
+    int l, t, r, b, s, lineh, y, i, nlines = 1, linelen = 0;
+    char text[512], lines[16][96];
+
+    if (!dc) { RETW(0); return 1; }
+    if (n < 0) {
+        mem_cstr(h, PSEG(1), OFF(1), text, sizeof(text));
+    } else {
+        if (n > 511) n = 511;
+        mem_copyout(h, PSEG(1), OFF(1), text, (size_t)n);
+        text[n] = 0;
+    }
+    l = (int16_t)mem_r16(h, PSEG(4), OFF(4));
+    t = (int16_t)mem_r16(h, PSEG(4), (uint16_t)(OFF(4) + 2));
+    r = (int16_t)mem_r16(h, PSEG(4), (uint16_t)(OFF(4) + 4));
+    b = (int16_t)mem_r16(h, PSEG(4), (uint16_t)(OFF(4) + 6));
+    s = gdi_font_scale(dc);
+    lineh = 16 * s;
+    lines[0][0] = 0;
+
+    {
+        const char *p = text;
+        while (*p) {
+            char word[64];
+            int wl = 0;
+            if (*p == '\n') {
+                if (nlines < 16) { lines[nlines][0] = 0; nlines++; }
+                linelen = 0;
+                p++;
+                continue;
+            }
+            while (*p && *p != ' ' && *p != '\n' && wl < 63) word[wl++] = *p++;
+            word[wl] = 0;
+            while (*p == ' ') p++;
+            if (!wl) { if (*p) p++; continue; }
+            if (linelen && ((fmt & 0x0010) ? (linelen + 1 + wl) * 8 * s > r - l : 0)) {
+                if (nlines >= 16) break;
+                lines[nlines][0] = 0;
+                nlines++;
+                linelen = 0;
+            }
+            if (linelen && linelen < 95) lines[nlines - 1][linelen++] = ' ';
+            for (i = 0; i < wl && linelen < 95; i++) lines[nlines - 1][linelen++] = word[i];
+            lines[nlines - 1][linelen] = 0;
+        }
+    }
+
+    y = (fmt & 0x0004) ? t + ((b - t) - nlines * lineh) / 2 : t;
+    for (i = 0; i < nlines; i++) {
+        int w = (int)strlen(lines[i]) * 8 * s;
+        int x = l;
+        if (fmt & 0x0001) x = l + ((r - l) - w) / 2;
+        else if (fmt & 0x0002) x = r - w;
+        gdi_text(h, dc, x, y, lines[i], dc->text_color, 0);
+        y += lineh;
+    }
+    RETW((uint16_t)(nlines * lineh));
+    return 1;
+}
+
+static int api_SetPixel(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint32_t old = 0xFFFFFFu;
+    if (dc) {
+        old = gdi_dc_px(h, dc, SP(1), SP(2));
+        gdi_dc_put(h, dc, SP(1), SP(2), colorref(DW(3)));
+    }
+    RETL(old);
+    return 1;
+}
+static int api_GetPixel(Hlew *h, uint16_t *args) {
+    Dc *dc = ui_dc(h, (uint16_t)args[0]);
+    uint32_t c = dc ? gdi_dc_px(h, dc, SP(1), SP(2)) : 0xFFFFFFu;
+    RETL(colorref(c));
+    return 1;
+}
+
 /* --------------------------------------------------------------- registry */
 
 static const WinApi win16_api[] = {
@@ -1430,6 +1602,10 @@ static const WinApi win16_api[] = {
     {"DeleteDC", 2, api_DeleteDC},
     {"BitBlt", 20, api_BitBlt},
     {"GetNearestColor", 6, api_GetNearestColor},
+    {"Polygon", 8, api_Polygon},
+    {"CreateFont", 30, api_CreateFont},
+    {"SetPixel", 8, api_SetPixel},
+    {"GetPixel", 6, api_GetPixel},
     /* KERNEL */
     {"InitTask", 0, api_InitTask},
     {"WaitEvent", 2, api_WaitEvent},
@@ -1467,6 +1643,8 @@ static const WinApi win16_api[] = {
     {"SetClassWord", 6, api_SetClassWord},
     {"ClientToScreen", 6, api_ClientToScreen},
     {"FillRect", 8, api_FillRect},
+    {"OffsetRect", 8, api_OffsetRect},
+    {"DrawText", 14, api_DrawText},
     {"DefWindowProc", 10, api_DefWindowProc},
     {"MessageBox", 12, api_MessageBox},
     {"SetWindowText", 6, api_SetWindowText},

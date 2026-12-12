@@ -97,6 +97,8 @@ typedef struct {
     uint32_t brush_color;
     int pat;            /* pattern bitmap index, 0 = solid */
     int bmp;            /* selected bitmap index+1, 0 = the screen */
+    int font_height;    /* pixel height of the selected font, 16 = the built-in */
+    int font_bold;
     int cur_x, cur_y;
 } Dc;
 
@@ -259,6 +261,8 @@ void gdi_fill(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
 void gdi_rect(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color, int thickness);
 void gdi_text(Hlew *h, Dc *dc, int x, int y, const char *s, uint32_t color, int bold);
 int gdi_text_width(const char *s, int bold);
+int gdi_text_dc_width(Dc *dc, const char *s);
+int gdi_font_scale(const Dc *dc);
 void gdi_line(Hlew *h, Dc *dc, int x0, int y0, int x1, int y1, uint32_t color);
 void gdi_bitblt(Hlew *h, Dc *dc, int dx, int dy, int w, int hgt, const uint8_t *bits, int stride);
 void gdi_bmp_draw(Hlew *h, Dc *dc, const GdiBmp *bmp, int x, int y, int w, int hgt);

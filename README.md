@@ -18,6 +18,10 @@ window manager.
   `WINEMINE.EXE` for Windows 1.x/2.x and `WINEMNW3.EXE` for Windows 3.x. The
   board draws, a click reveals tiles, a right click places a flag, both menus
   open, and the About and Times dialogs show their text.
+- Tested with Cake in both builds from `win1cake.zip` (ToastyTech):
+  `CAKE.EXE` for Windows 1.x and `CAKEW3.EXE` for Windows 3.x. The cake draws
+  with its text, the Candles menu starts the flickering flames, and both menu
+  commands reach the program.
 
 ## Layout
 
@@ -29,7 +33,8 @@ window manager.
   phone has no keyboard. A real keyboard also works when one is connected.
   A tap on a program row opens a menu: Open, Options and Delete. The options
   turn the key pad off per program and set the screen size (Auto, fit or
-  large). They are kept in the program folder.
+  large). On large, a drag moves the screen because the picture is bigger
+  than the view. They are kept in the program folder.
 - `desktop/` - a CMake target that builds the same core with the host runner.
 - `tools/hostrun.c` - runs an `.EXE`, applies a small script of clicks and key
   presses, and writes the screen to a PNG. This is how the graphics are checked.

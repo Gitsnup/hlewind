@@ -141,30 +141,51 @@ int gdi_text_width(const char *s, int bold)
     return s ? (int)strlen(s) * 8 : 0;
 }
 
+/* A created font asks for a pixel height; the built-in glyphs are 16 rows, so
+ * the text is enlarged by an integer factor. 1 is the normal size. */
+int gdi_font_scale(const Dc *dc)
+{
+    int s = ((dc->font_height ? dc->font_height : 16) + 8) / 16;
+    if (s < 1) s = 1;
+    if (s > 8) s = 8;
+    return s;
+}
+
+int gdi_text_dc_width(Dc *dc, const char *s)
+{
+    if (dc == NULL || s == NULL) return 0;
+    return (int)strlen(s) * 8 * gdi_font_scale(dc);
+}
+
 void gdi_text(Hlew *h, Dc *dc, int x, int y, const char *s, uint32_t color, int bold)
 {
-    int l, t, r, b;
-    const unsigned char *font = bold ? hlew_font8x16_bold : hlew_font8x16;
+    int l, t, r, b, scl;
+    const unsigned char *font;
 
     if (dc == NULL || s == NULL) return;
+    scl = gdi_font_scale(dc);
+    font = (bold || dc->font_bold) ? hlew_font8x16_bold : hlew_font8x16;
     dc_limits(h, dc, &l, &t, &r, &b);
     x += dc->ox;
     y += dc->oy;
     for (; *s; s++) {
         int ch = (unsigned char)*s;
         int gi = (ch >= 32 && ch < 128) ? ch - 32 : '?' - 32;
-        int row, col;
+        int row, col, dy, dx;
 
         if (x >= r) break;
-        if (x + 8 <= l) { x += 8; continue; }
+        if (x + 8 * scl <= l) { x += 8 * scl; continue; }
         for (row = 0; row < 16; row++) {
             unsigned bits = font[gi * 16 + row];
             if (!bits) continue;
-            for (col = 0; col < 8; col++)
-                if (bits & (0x80u >> col))
-                    put_px(h, dc, l, t, r, b, x + col, y + row, color);
+            for (col = 0; col < 8; col++) {
+                if (!(bits & (0x80u >> col))) continue;
+                for (dy = 0; dy < scl; dy++)
+                    for (dx = 0; dx < scl; dx++)
+                        put_px(h, dc, l, t, r, b, x + col * scl + dx, y + row * scl + dy, color);
+            }
         }
-        x += 8;
+        x += 8 * scl;
     }
 }
 

@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 /** Shows the emulator's 640x480 frame, scaled to fit and letterboxed. */
 class ScreenView extends View {
@@ -29,6 +30,13 @@ class ScreenView extends View {
     private final Rect dst = new Rect();
     private float scale = 1f;
     private float offX, offY;
+    /* Pan of a cropped screen, in screen pixels. Only the "large" setting
+     * crops, and there a drag pans instead of moving the guest's mouse. */
+    private float panX, panY;
+    private boolean panEnabled;
+    private boolean dragging;
+    private float downX, downY;
+    private final int touchSlop;
     private TouchListener listener;
 
     ScreenView(Context ctx) {
@@ -36,6 +44,7 @@ class ScreenView extends View {
         bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         paint.setFilterBitmap(false);
         paint.setDither(false);
+        touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
     }
 
     void setTouchListener(TouchListener l) {
@@ -45,6 +54,9 @@ class ScreenView extends View {
     /** 0 = fit in portrait and zoom in landscape; 1 = fit; more = larger. */
     void setZoom(float zoom) {
         this.zoom = zoom;
+        panEnabled = zoom > 1f;
+        panX = 0f;
+        panY = 0f;
         invalidate();
     }
 
@@ -74,9 +86,14 @@ class ScreenView extends View {
         scale = zoom > 0f ? fit * zoom : (vw > vh ? fit * ZOOM : fit);
         int dw = Math.round(bw * scale);
         int dh = Math.round(bh * scale);
-        offX = (vw - dw) / 2f;
+        /* Keep the pan inside the picture, so no gap shows at an edge. */
+        float mx = Math.max(0f, (dw - vw) / 2f);
+        panX = Math.max(-mx, Math.min(mx, panX));
+        float my = Math.max(0f, dh - vh);
+        panY = Math.max(-my, Math.min(0f, panY));
+        offX = (vw - dw) / 2f + panX;
         /* Keep the top of the desktop in view when the zoom crops. */
-        offY = dh > vh ? 0f : (vh - dh) / 2f;
+        offY = dh > vh ? panY : (vh - dh) / 2f;
         dst.set(Math.round(offX), Math.round(offY), Math.round(offX) + dw, Math.round(offY) + dh);
     }
 
@@ -101,15 +118,55 @@ class ScreenView extends View {
         if (px >= bitmap.getWidth()) px = bitmap.getWidth() - 1;
         if (py >= bitmap.getHeight()) py = bitmap.getHeight() - 1;
 
+        boolean cropped = dst.width() > getWidth() || dst.height() > getHeight();
+        boolean pan = panEnabled && cropped;
+
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (pan) {
+                    /* Wait for a move before panning. A tap still clicks. */
+                    dragging = false;
+                    downX = e.getX();
+                    downY = e.getY();
+                    return true;
+                }
                 listener.onTouch(px, py, 1);
                 return true;
             case MotionEvent.ACTION_MOVE:
+                if (pan) {
+                    if (!dragging) {
+                        if (Math.abs(e.getX() - downX) <= touchSlop &&
+                                Math.abs(e.getY() - downY) <= touchSlop) return true;
+                        dragging = true;
+                        downX = e.getX();
+                        downY = e.getY();
+                        return true;
+                    }
+                    panX += e.getX() - downX;
+                    panY += e.getY() - downY;
+                    downX = e.getX();
+                    downY = e.getY();
+                    invalidate();
+                    return true;
+                }
                 listener.onTouch(px, py, 1);
                 return true;
             case MotionEvent.ACTION_UP:
+                if (pan) {
+                    if (!dragging) {
+                        listener.onTouch(px, py, 1);
+                        listener.onTouch(px, py, 0);
+                    }
+                    dragging = false;
+                    return true;
+                }
+                listener.onTouch(px, py, 0);
+                return true;
             case MotionEvent.ACTION_CANCEL:
+                if (pan) {
+                    dragging = false;
+                    return true;
+                }
                 listener.onTouch(px, py, 0);
                 return true;
             default:
